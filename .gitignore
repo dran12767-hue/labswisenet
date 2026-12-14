@@ -1,3 +1,8 @@
 # 빌드한 실행 파일은 Releases에 올려요
 dist/
 *.exe
+build/
+__pycache__/
+# 실행 기록·설정·명단(개인정보)
+발송기록*.csv
+settings.json
