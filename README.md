@@ -6,6 +6,7 @@
 |---|---|---|
 | QR 포스터 만들기 | QR 이미지와 문구로 안내 포스터 PNG 만들기 | [qr-poster](qr-poster/) |
 | QR 명함 만들기 | QR·이미지를 끌어다 놓고 명함 앞·뒷면 시안 PNG와 인쇄용 PDF 만들기 (윈도우 전용) | [qr-card](qr-card/) |
+| 굿밸런스 데일리 자동화 | 추적이력, 현금영수증을 자동으로 발급해줘요 (윈도우 전용) | [daily-automation](daily-automation/) |
 
 ## 링크
 
