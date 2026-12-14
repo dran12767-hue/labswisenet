@@ -64,6 +64,13 @@ const PROGRAMS = [
     desc: 'QR 이미지를 끌어다 놓고 문구만 입력하면 안내 포스터를 PNG로 만들어 줘요.',
     exe: 'QR-Poster-Maker.exe',
   },
+  {
+    id: 'qr-card',
+    name: 'QR 명함 만들기',
+    desc: 'QR과 이미지를 끌어다 놓고 글자를 고쳐 명함 앞·뒷면 시안 PNG와 인쇄용 PDF를 만들어 줘요.',
+    exe: 'QR-Card-Maker.exe',
+    web: false,
+  },
 ];
 
 // GitHub Pages 주소(아이디.github.io/저장소)에서 Releases 다운로드 주소를 만들어요.
@@ -80,8 +87,8 @@ document.getElementById('list').innerHTML = PROGRAMS.map(p => {
     <img src="${esc(p.id)}/icon.png" alt="">
     <div class="info"><div class="name">${esc(p.name)}</div><div class="desc">${esc(p.desc)}</div></div>
     <div class="btns">
-      <a class="btn primary" href="${esc(p.id)}/">바로 쓰기</a>
-      ${dl ? `<a class="btn ghost" href="${esc(dl)}">윈도우용 받기</a>` : ''}
+      ${p.web !== false ? `<a class="btn primary" href="${esc(p.id)}/">바로 쓰기</a>` : ''}
+      ${dl ? `<a class="btn ${p.web === false ? 'primary' : 'ghost'}" href="${esc(dl)}">윈도우용 받기</a>` : ''}
     </div>
   </div>`;
 }).join('');
