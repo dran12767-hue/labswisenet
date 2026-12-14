@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>업무 도구 모음</title>
+<link rel="icon" type="image/png" href="qr-poster/icon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  :root {
+    --blue: #3182f6; --blue-hover: #1b64da; --blue-soft: #e8f3ff;
+    --grey100: #f2f4f6; --grey200: #e5e8eb; --grey500: #8b95a1; --grey600: #6b7684; --grey900: #191f28;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--grey100); color: var(--grey900);
+    font-family: Pretendard, "Malgun Gothic", sans-serif; -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 20px 80px; }
+  h1 { font-size: 30px; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.5px; }
+  .sub { color: var(--grey600); font-size: 16px; margin: 0 0 32px; line-height: 1.5; }
+  .list { display: grid; gap: 14px; }
+  .card {
+    background: #fff; border-radius: 24px; padding: 24px; display: flex; gap: 18px; align-items: center;
+  }
+  .card img { width: 60px; height: 60px; border-radius: 16px; flex-shrink: 0; }
+  .info { flex: 1; min-width: 0; }
+  .name { font-size: 19px; font-weight: 700; }
+  .desc { font-size: 14px; color: var(--grey600); margin-top: 4px; line-height: 1.5; }
+  .btns { display: flex; gap: 8px; flex-shrink: 0; }
+  .btn {
+    display: inline-block; text-decoration: none; font-size: 15px; font-weight: 600; padding: 12px 18px;
+    border-radius: 14px; white-space: nowrap;
+  }
+  .btn.primary { background: var(--blue); color: #fff; }
+  .btn.primary:hover { background: var(--blue-hover); }
+  .btn.ghost { background: var(--blue-soft); color: var(--blue); }
+  .btn.ghost:hover { background: #d6e8ff; }
+  .note { margin-top: 28px; font-size: 13px; color: var(--grey500); line-height: 1.7; }
+  @media (max-width: 600px) {
+    .card { flex-wrap: wrap; }
+    .btns { width: 100%; }
+    .btn { flex: 1; text-align: center; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>업무 도구 모음</h1>
+  <p class="sub">필요한 프로그램을 골라 바로 쓰거나, 윈도우 프로그램으로 내려받으세요.</p>
+  <div class="list" id="list"></div>
+  <p class="note">
+    · <b>바로 쓰기</b>는 설치 없이 브라우저에서 열려요.<br>
+    · <b>윈도우용 받기</b>로 받은 프로그램을 처음 실행할 때 "Windows의 PC 보호" 창이 뜨면 <b>추가 정보 → 실행</b>을 눌러 주세요.<br>
+    · 처음 실행하면 바탕화면과 시작 메뉴에 바로가기가 생겨요.
+  </p>
+</main>
+<script>
+// 프로그램을 추가할 때는 여기에 한 줄 추가하면 돼요.
+const PROGRAMS = [
+  {
+    id: 'qr-poster',
+    name: 'QR 포스터 만들기',
+    desc: 'QR 이미지를 끌어다 놓고 문구만 입력하면 안내 포스터를 PNG로 만들어 줘요.',
+    exe: 'QR-Poster-Maker.exe',
+  },
+];
+
+// GitHub Pages 주소(아이디.github.io/저장소)에서 Releases 다운로드 주소를 만들어요.
+const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : null;
+const repo = location.pathname.split('/').filter(Boolean)[0];
+const releaseUrl = file => owner && repo
+  ? `https://github.com/${owner}/${repo}/releases/latest/download/${encodeURIComponent(file)}`
+  : null;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+document.getElementById('list').innerHTML = PROGRAMS.map(p => {
+  const dl = p.exe && releaseUrl(p.exe);
+  return `<div class="card">
+    <img src="${esc(p.id)}/icon.png" alt="">
+    <div class="info"><div class="name">${esc(p.name)}</div><div class="desc">${esc(p.desc)}</div></div>
+    <div class="btns">
+      <a class="btn primary" href="${esc(p.id)}/">바로 쓰기</a>
+      ${dl ? `<a class="btn ghost" href="${esc(dl)}">윈도우용 받기</a>` : ''}
+    </div>
+  </div>`;
+}).join('');
+</script>
+</body>
+</html>

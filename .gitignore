@@ -1,0 +1,3 @@
+# 빌드한 실행 파일은 Releases에 올려요
+dist/
+*.exe
