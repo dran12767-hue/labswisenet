@@ -480,10 +480,10 @@ def brochure_spread_html(products, title, show_price):
                               for n, v in badges if v)
         # 성분
         has_pct = any(isinstance(x.get("기준치 대비(%)"), (int, float)) for x in ings)
-        hid = [x for x in ings if x.get("구분") == "비표기"]
-        if hid:      # 비표기 성분을 켠 경우: 비표기 성분은 칩, 나머지는 막대 (자리가 모자라면 '외 N종')
+        hid = [x for x in ings if x.get("구분") == "세부정보"]
+        if hid:      # 세부정보를 켠 경우: 세부정보는 칩, 나머지는 막대 (자리가 모자라면 '외 N종')
             chip = lambda t: f"<span style='background:{light};color:{c}'>{E(t)}</span>"
-            rest = [x for x in ings if x.get("구분") != "비표기"]
+            rest = [x for x in ings if x.get("구분") != "세부정보"]
             bars = [x for x in rest if isinstance(x.get("기준치 대비(%)"), (int, float))][:4]
             txt = [_clean(f"{x.get('성분명')} {x['함량'] if x.get('함량') is not None else ''}{x.get('단위') or ''}".strip(), 30)
                    for x in hid + [x for x in rest if x not in bars]]
@@ -704,7 +704,7 @@ def _card(p, n, show_price, img_mm, ib_h, spec=False, pills=3):
     r = p["row"]
     c, light, mid = acc(r.get("상품구분"))
     ings = _lines(r.get("주요 성분"))
-    if (r.get("기타 함유 성분") or r.get("비표기 성분(엑셀)")) and len(ings) > pills:
+    if (r.get("기타 함유 성분") or r.get("세부정보(엑셀)")) and len(ings) > pills:
         ings = [_clean(x, 26) for x in ings[:pills]] + [f"외 {len(ings) - pills}종"]
     else:
         ings = ings[:pills]

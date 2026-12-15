@@ -191,7 +191,7 @@
     <img src="/icon.png" alt="">
     <h1>제품 정리 도우미</h1>
     <div class="sp"></div>
-    <button class="ghost" id="btnPriv">비표기 성분</button>
+    <button class="ghost" id="btnPriv">세부정보</button>
     <button class="ghost" id="btnAccount">로그인 설정</button>
     <button class="ghost" id="btnFolder">내보낸 폴더</button>
     <button class="ghost" id="btnRefresh">새로 불러오기</button>
@@ -242,8 +242,8 @@
         <div class="opt sm">가격 표시 <button class="tg on" id="tgPrice"></button></div>
       </div>
       <div class="opt sm">사진도 폴더에 저장 <button class="tg on" id="tgPhoto"></button></div>
-      <div class="opt sm">비표기 성분도 넣기 <button class="tg" id="tgHidden"></button></div>
-      <div class="hidwarn" id="hidWarn">평소에 표기하지 않는 성분이 함께 들어가요. 프로그램을 다시 켜면 자동으로 꺼져요.</div>
+      <div class="opt sm">세부정보도 넣기 <button class="tg" id="tgHidden"></button></div>
+      <div class="hidwarn" id="hidWarn">평소에는 넣지 않는 성분이 함께 들어가요. 프로그램을 다시 켜면 자동으로 꺼져요.</div>
       <div class="ctarow"><button class="sub pv" id="btnPreview" disabled>미리보기</button><button class="cta" id="btnExport" disabled>내보내기</button></div>
       <button class="sub" id="btnClearSel">선택 모두 비우기</button>
       <div class="bar" id="bar" style="display:none"><i id="barI"></i></div>
@@ -315,7 +315,7 @@ function render(terms){
         <td>${CK}</td><td>${p.thumb?`<img class="mini" loading="lazy" src="${esc(p.thumb)}">`:'<div class="mini"></div>'}</td>
         <td class="nm">${hl(p.name,terms)}<small>${hl(p.name_eng,terms)}</small></td>
         <td>${hl(p.brand,terms)}</td><td>${esc(p.segment)}</td>
-        <td class="ings">${showHidden&&(p.hidden||[]).length?`<span style="color:#D9480F">비표기 · ${p.hidden.slice(0,4).map(i=>hl(i,terms)).join(', ')}${p.hidden.length>4?` 외 ${p.hidden.length-4}종`:''}</span><br>`:''}${ings.map(i=>hl(i,terms)).join(', ')}</td>
+        <td class="ings">${showHidden&&(p.hidden||[]).length?`<span style="color:#D9480F">세부정보 · ${p.hidden.slice(0,4).map(i=>hl(i,terms)).join(', ')}${p.hidden.length>4?` 외 ${p.hidden.length-4}종`:''}</span><br>`:''}${ings.map(i=>hl(i,terms)).join(', ')}</td>
         <td>${esc(p.package)}</td><td class="num">${fmt(p.price)}</td>
         <td>${p.selling?'<span class="tag ing">판매중</span>':'<span class="tag off">판매중지</span>'}</td></tr>`}).join('')+`</tbody></table>`+more;
     return;
@@ -332,7 +332,7 @@ function render(terms){
         <div class="tags">
           ${p.selling?'':'<span class="tag off">판매중지</span>'}
           ${p.categories?p.categories.split(',').slice(0,2).map(c=>`<span class="tag">${hl(c.trim(),terms)}</span>`).join(''):''}
-          ${showHidden?(p.hidden||[]).slice(0,6).map(i=>`<span class="tag hid">비표기 · ${hl(i,terms)}</span>`).join('')+((p.hidden||[]).length>6?`<span class="tag hid">외 ${p.hidden.length-6}종</span>`:''):''}
+          ${showHidden?(p.hidden||[]).slice(0,6).map(i=>`<span class="tag hid">세부정보 · ${hl(i,terms)}</span>`).join('')+((p.hidden||[]).length>6?`<span class="tag hid">외 ${p.hidden.length-6}종</span>`:''):''}
           ${ings.map(i=>`<span class="tag ${p._hits.length?'hit':'ing'}">${hl(i,terms)}</span>`).join('')}
         </div>
       </div>
@@ -506,7 +506,7 @@ async function accountModal(){
 }
 $('#btnConfig').onclick=accountModal;
 
-// 비표기 성분
+// 세부정보
 $('#tgHidden').onclick=()=>{showHidden=!showHidden;$('#tgHidden').classList.toggle('on',showHidden);$('#hidWarn').classList.toggle('show',showHidden);render();
   if(pvKind)showPreview(pvKind)};
 async function privModal(st){
@@ -518,7 +518,7 @@ async function privModal(st){
   const list=pend.length?`<p style="text-align:left;margin:0 0 8px">자동으로 못 찾은 제품이에요. 맞는 제품을 골라주세요.</p><div class="plist">${pend.map(p=>`<div class="pr">
       <div class="n">${esc(p.brand?p.brand+' · ':'')}${esc(p.name)}</div><div class="t">${esc((p.text||'').replace(/\n/g,' '))}</div>
       <select data-row="${p.row}">${opts(p)}</select></div>`).join('')}</div>`:'';
-  modal(`<h3>비표기 성분</h3><p>사이트에 표기하지 않는 성분을 엑셀로 불러와요.<br>평소에는 내보내기에 안 들어가고, 검색에만 쓰여요.</p>
+  modal(`<h3>세부정보</h3><p>사이트에 안 나오는 성분을 엑셀로 불러와요.<br>평소에는 내보내기에 안 들어가고, 검색에만 쓰여요.</p>
     <div class="pstat">${stat}</div>${list}
     <input type="file" accept=".xlsx" class="pfile" id="pFile">
     <div class="err" id="pErr"></div>
@@ -542,7 +542,7 @@ async function privModal(st){
     try{const j=await api('/api/private/link',{links});await load();closeModal();toast(`${j.linked}개 제품에 연결됐어요`)}catch(e){toast(e.message)}
   };
   if($('#pClear'))$('#pClear').onclick=async()=>{
-    if(!confirm('불러온 비표기 성분을 지울까요? 엑셀 파일은 그대로 남아요.'))return;
+    if(!confirm('불러온 세부정보를 지울까요? 엑셀 파일은 그대로 남아요.'))return;
     try{await api('/api/private/clear',{});await load();privModal()}catch(e){toast(e.message)}
   };
 }

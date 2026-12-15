@@ -357,7 +357,7 @@ class Store:
             e = self.items.get(s["id"])
             if e:
                 s["hidden"] = [f"{x['성분명']} {x['함량'] if x['함량'] is not None else ''}{x['단위'] or ''}".strip()
-                               for x in build_rows(e, True, pm.get(s["id"]))[1] if x["구분"] == "비표기"]
+                               for x in build_rows(e, True, pm.get(s["id"]))[1] if x["구분"] == "세부정보"]
             extra = pm.get(s["id"])
             if extra:
                 s["ingredient_keywords"] = s["ingredient_keywords"] + extra
@@ -369,7 +369,7 @@ class Store:
 store = Store()
 
 
-# ---------------------------------------------------------------- 비표기 성분 (사용자 엑셀)
+# ---------------------------------------------------------------- 세부정보 (사용자 엑셀)
 PRIV_PATH = os.path.join(DATA_DIR, "private_ingredients.json")
 
 
@@ -425,7 +425,7 @@ class PrivateStore:
                 with open(PRIV_PATH, encoding="utf-8") as f:
                     self.data = json.load(f)
             except Exception as e:
-                log("비표기 성분 파일 읽기 실패", e)
+                log("세부정보 파일 읽기 실패", e)
 
     def save(self):
         os.makedirs(DATA_DIR, exist_ok=True)
@@ -506,7 +506,7 @@ class PrivateStore:
         with self.lock:
             self.data = {"source": filename, "imported": datetime.now().strftime("%Y-%m-%d %H:%M"), "rows": rows}
             self.save()
-        log(f"비표기 성분 엑셀 불러옴: {len(rows)}줄, 자동 연결 {sum(1 for r in rows if r['pid'])}개")
+        log(f"세부정보 엑셀 불러옴: {len(rows)}줄, 자동 연결 {sum(1 for r in rows if r['pid'])}개")
 
     def link(self, links):
         with self.lock:
@@ -553,14 +553,14 @@ def ext_of(url, default=".jpg"):
 
 
 def build_rows(entry, show_hidden=False, private=None):
-    """show_hidden=False: 표기용 성분만 (숨김 성분·비표기 성분 제외)"""
+    """show_hidden=False: 표기용 성분만 (숨김 성분·세부정보 제외)"""
     li, d = entry["list"], entry.get("detail") or {}
     pd = section(d)
     main = d.get("ingredient_main") or []
     vis_main = [i for i in main if str(i.get("is_ingredient_visible", 1)) != "0"]
     hidden_api = (d.get("ingredient_hidden") or []) + [i for i in main if i not in vis_main]
     base = vis_main or ([] if d.get("ingredient_hidden") else d.get("extra_info") or [])
-    # 비표기 성분을 켜면 문서에서 잘리지 않도록 맨 앞에 둠
+    # 세부정보를 켜면 문서에서 잘리지 않도록 맨 앞에 둠
     ings = hidden_api + base if show_hidden else base
     brand = d.get("brand") or {}
     wh = d.get("warehouse") or {}
@@ -639,7 +639,7 @@ def build_rows(entry, show_hidden=False, private=None):
         "바코드": d.get("barcode"),
         "주요 성분": "\n".join(hidden_lines + priv_add + main_lines),
         "기타 함유 성분": "\n".join(hidden_lines),
-        "비표기 성분(엑셀)": "\n".join(private or []) if show_hidden else "",
+        "세부정보(엑셀)": "\n".join(private or []) if show_hidden else "",
         "기능성": "\n".join(funcs),
         "주의사항": "\n".join(cautions),
         "섭취방법": ", ".join(take).replace(", (", " ("),
@@ -681,10 +681,10 @@ def build_rows(entry, show_hidden=False, private=None):
         })
     if show_hidden:
         for n, x in enumerate(ing_rows):
-            x["구분"] = "비표기" if n < len(hidden_api) else "표기"
+            x["구분"] = "세부정보" if n < len(hidden_api) else "기본"
         ing_rows[len(hidden_api):len(hidden_api)] = [
             {"제품ID": li.get("product_id"), "제품명": li.get("name"), "성분명": it, "식약처 성분명": None, "영문명": None,
-             "함량": None, "단위": None, "기준치 대비(%)": None, "기능성": None, "구분": "비표기"} for it in priv_add]
+             "함량": None, "단위": None, "기준치 대비(%)": None, "기능성": None, "구분": "세부정보"} for it in priv_add]
     return row, ing_rows, imgs, extra_imgs
 
 
@@ -715,7 +715,7 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
         r, ir, imgs, extra_imgs = build_rows(e, show_hidden, pmap.get(e["list"].get("product_id")))
         if not show_hidden:
             r.pop("기타 함유 성분", None)
-            r.pop("비표기 성분(엑셀)", None)
+            r.pop("세부정보(엑셀)", None)
         rows.append(r)
         ing_rows.extend(ir)
         per_ings[r["제품ID"]] = ir
@@ -897,7 +897,7 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
     HR = 4                                   # 머리글 줄
     header_row(ws, HR, headers)
 
-    widths = {"사진": 15, "제품명": 28, "영문 제품명": 28, "주요 성분": 30, "기타 함유 성분": 26, "비표기 성분(엑셀)": 30,
+    widths = {"사진": 15, "제품명": 28, "영문 제품명": 28, "주요 성분": 30, "기타 함유 성분": 26, "세부정보(엑셀)": 30,
               "구매대행 안내": 40, "기능성": 50, "주의사항": 45,
               "원재료": 40, "보관방법": 40, "제조시설 안내": 40, "섭취방법": 26, "영양정보(1회분)": 30,
               "대표이미지 URL": 40, "추가이미지 URL": 40, "상세이미지 URL": 40, "제조사 주소": 30,
