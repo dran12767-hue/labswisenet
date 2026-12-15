@@ -323,20 +323,20 @@ const TEMPLATES = {
     W: 500, H: 705,
     bgArea: 359,
     band: { y: 359, h: 19 },           // 위쪽 배경 아래 굵은 띠
-    box: { x: 126, y: 228, size: 248, border: 7, pad: 18, radius: 14 },
+    box: { x: 126, y: 228, size: 248, border: 7, pad: 12, radius: 14 },
     badge: { cx: 387, cy: 222.5, h: 44 },
     titleLabel: '큰 제목 (3줄)', subLabel: '안내 단계 (3줄)',
     title: [
-      { y: 79.5, size: 39, ls: 2.6, weight: 500 },
-      { y: 132, size: 38, ls: 2.4, weight: 400 },
-      { y: 187, size: 38.5, ls: 2.6, weight: 400 },
+      { y: 81, size: 41.25, ls: 0.2, sx: 1.03, weight: 500 },
+      { y: 133, size: 40.75, ls: 0.1, sx: 1.02, weight: 500 },
+      { y: 188, size: 42.75, ls: -0.6, weight: 500 },
     ],
     sub: [
-      { y: 513, size: 19, ls: 1, weight: 400, bold: 700 },
-      { y: 552, size: 19, ls: 1, weight: 400, bold: 700 },
-      { y: 590, size: 19, ls: 1, weight: 400, bold: 700 },
+      { y: 514, size: 20, ls: 0.35, weight: 400, bold: 700 },
+      { y: 553, size: 20, ls: 0.35, weight: 400, bold: 700 },
+      { y: 591, size: 20, ls: 0.35, weight: 400, bold: 700 },
     ],
-    name: { y: 659, size: 37.5, ls: 1.3, color: '#383433' },
+    name: { y: 660, size: 39, ls: 0.5, color: '#383433' },
     colors: [
       { key: 'bg', label: '위쪽 배경', presets: ['#efefe7', '#f3f0ea', '#e9f0ea', '#eaf1f8', '#f8eeea', '#f2f4f6'] },
       { key: 'accent', label: '띠 · QR 테두리', presets: ['#99958a', '#7d8b7f', '#8a9bb0', '#b09c86', '#6b7684', '#3f4a44'] },
@@ -463,11 +463,15 @@ function drawRichLine(ctx, W, text, spec, color, family, maxWidth) {
   parseRich(text).forEach(p => p.text.split(/(※)/).filter(Boolean)
     .forEach(t => segs.push({ text: t, bold: p.bold, sym: t === '※' })));
   const fontFor = (p, s) => `${p.bold ? (spec.bold || 800) : spec.weight} ${s}px ${p.sym ? '"Malgun Gothic", ' : ''}${family}`;
+  // sx: 장평(가로 비율). 1보다 작으면 글자가 좁아져요.
+  const sx = spec.sx || 1;
   ctx.letterSpacing = `${spec.ls}px`;
-  const measure = s => segs.reduce((w, p) => { ctx.font = fontFor(p, s); return w + ctx.measureText(p.text).width; }, 0) - spec.ls;
+  const measure = s => (segs.reduce((w, p) => { ctx.font = fontFor(p, s); return w + ctx.measureText(p.text).width; }, 0) - spec.ls) * sx;
   let s = spec.size;
   while (measure(s) > maxWidth && s > 10) s -= 0.5;
-  let x = (W - measure(s)) / 2;
+  let x = (W - measure(s)) / 2 / sx;
+  ctx.save();
+  ctx.scale(sx, 1);
   ctx.fillStyle = color;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
@@ -476,6 +480,7 @@ function drawRichLine(ctx, W, text, spec, color, family, maxWidth) {
     ctx.fillText(p.text, x, spec.y);
     x += ctx.measureText(p.text).width;
   }
+  ctx.restore();
   ctx.letterSpacing = '0px';
 }
 
@@ -494,7 +499,7 @@ const qrInner = T => T.box.size - T.box.border * 2 - T.box.pad * 2;
 // 노란 말풍선 배지 (말풍선 아이콘 + 문구)
 function drawBadge(ctx, T, text) {
   const b = T.badge;
-  ctx.font = `700 17px ${UI_FONT}`;
+  ctx.font = `700 18px ${UI_FONT}`;
   ctx.letterSpacing = '0px';
   const tw = ctx.measureText(text).width;
   const icon = 37, gap = 6, padL = 6, padR = 10;
@@ -522,7 +527,7 @@ function drawBadge(ctx, T, text) {
   ctx.fillText('TALK', bx, by + 0.5);
   // 문구
   ctx.fillStyle = '#1a1a1a';
-  ctx.font = `700 17px ${UI_FONT}`;
+  ctx.font = `700 18px ${UI_FONT}`;
   ctx.textAlign = 'left';
   ctx.fillText(text, x + padL + icon + gap, b.cy + 0.5);
   ctx.textBaseline = 'alphabetic';
@@ -610,17 +615,8 @@ function draw(canvas, scale, id = state.template, opts = {}) {
   if (T.badge && S.badgeOn && S.badge) drawBadge(ctx, T, S.badge);
 
   // 아래 이름
-  const name = state.name;
   const ns = T.name;
-  let s = ns.size;
-  ctx.letterSpacing = `${ns.ls}px`;
-  ctx.font = `800 ${s}px ${nameFam}`;
-  while (ctx.measureText(name).width > W - 40 && s > 12) { s -= 1; ctx.font = `800 ${s}px ${nameFam}`; }
-  ctx.fillStyle = ns.color;
-  ctx.textAlign = 'left';
-  const nw = ctx.measureText(name).width - ns.ls;
-  ctx.fillText(name, (W - nw) / 2, ns.y);
-  ctx.letterSpacing = '0px';
+  drawRichLine(ctx, W, (state.name || '').replace(/\*\*/g, ''), { weight: 800, bold: 800, ...ns }, ns.color, nameFam, W - 40);
 }
 
 // 미리보기도 고른 용지 비율대로 보여줌
