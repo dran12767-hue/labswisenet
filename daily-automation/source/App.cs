@@ -807,7 +807,7 @@ namespace GoodBalanceDaily
         DataTable productTable, customerTable;
         Label customerTip;
         readonly Dictionary<string, InputBox> settingBoxes = new Dictionary<string, InputBox>();
-        Toggle deleteToggle, startupToggle;
+        Toggle deleteToggle, startupToggle, autoSendToggle;
 
         static int S(int v) { return Theme.S(v); }
 
@@ -1322,6 +1322,12 @@ namespace GoodBalanceDaily
             AddInputRow(c4, ref y, "식약처비밀번호", "식약처 비밀번호", hasPw ? "저장되어 있어요 · 바꿀 때만 입력" : "이 PC에만 암호화해서 저장해요", "");
             settingBoxes["식약처비밀번호"].Box.UseSystemPasswordChar = true;
             AddInputRow(c4, ref y, "식약처주소", "식약처 사이트 주소", null, settings.FoodtraceUrl);
+            autoSendToggle = new Toggle { Checked = settings.FoodtraceAutoSend };
+            AddToggleRow(c4, ref y, "검증 통과하면 바로 전송 (확인 창 없이)", autoSendToggle);
+            var note = Theme.Text("같은 내용은 두 번 보내지 않아요 · 검증 오류가 있으면 보내지 않아요", 9f, false, Theme.Grey500);
+            note.Location = new Point(S(28), y - S(14));
+            c4.Controls.Add(note);
+            y += S(16);
             c4.Height = y + S(12);
 
             Theme.Stack(body, null, c1, Theme.Spacer(16), c2, Theme.Spacer(16), c3, Theme.Spacer(16), c4, Theme.Spacer(8));
@@ -1442,6 +1448,7 @@ namespace GoodBalanceDaily
             settings.ReminderTime = remind;
             settings.DeleteOriginals = deleteToggle.Checked;
             settings.FoodtraceId = settingBoxes["식약처아이디"].Box.Text.Trim();
+            settings.FoodtraceAutoSend = autoSendToggle.Checked;
             string ftUrl = settingBoxes["식약처주소"].Box.Text.Trim();
             settings.FoodtraceUrl = ftUrl.Length > 0 ? ftUrl : FoodtraceUploader.DefaultUrl;
             string newPw = settingBoxes["식약처비밀번호"].Box.Text;
@@ -1719,14 +1726,33 @@ namespace GoodBalanceDaily
                 if (files == null || files.Count == 0) return;
             }
 
+            // 이미 보낸 내용은 Edge를 열기 전에 걸러요
+            var skipped = new List<FoodtraceFileResult>();
+            var todo = new List<string>();
+            foreach (var f in files)
+            {
+                string key = null, before = null;
+                try { key = SentLog.Key(f); before = SentLog.Find(key); } catch { }
+                if (before != null) skipped.Add(new FoodtraceFileResult { File = f, Skipped = true, Message = "이미 전송한 내용이라 건너뛰었어요 (" + before + ")" });
+                else todo.Add(f);
+            }
+            if (todo.Count == 0)
+            {
+                foreach (var s in skipped) Log("  식약처 · " + Path.GetFileName(s.File) + ": " + s.Message);
+                Ui.Alert(this, "이미 전송한 파일이에요", string.Join("\n\n", skipped.Select(s => Path.GetFileName(s.File) + "\n" + s.Message)));
+                return;
+            }
+            files = todo;
+            bool autoSend = settings.FoodtraceAutoSend;
+
             uploading = true;
             ShowPage(0);
-            Log("식약처 올리기 시작: " + string.Join(", ", files.Select(Path.GetFileName)));
+            Log("식약처 올리기 시작" + (autoSend ? " (자동 전송)" : "") + ": " + string.Join(", ", files.Select(Path.GetFileName)));
             SetStatus("식약처에 올리는 중이에요", "Edge 창이 열려요. 다 끝날 때까지 닫지 말아 주세요", StatusKind.Busy);
             var up = new FoodtraceUploader(settings.FoodtraceUrl, settings.FoodtraceId, pw,
                 msg => { try { BeginInvoke((Action)(() => SetStatus("식약처에 올리는 중이에요", msg, StatusKind.Busy))); } catch { } },
-                (name, rows, m) => (bool)Invoke((Func<bool>)(() => ConfirmSend(name, rows))));
-            var task = System.Threading.Tasks.Task.Factory.StartNew(() => up.Run(files), System.Threading.Tasks.TaskCreationOptions.LongRunning);
+                (name, rows, m) => autoSend || (bool)Invoke((Func<bool>)(() => ConfirmSend(name, rows))));
+            var task = System.Threading.Tasks.Task.Factory.StartNew(() => skipped.Concat(up.Run(files)).ToList(), System.Threading.Tasks.TaskCreationOptions.LongRunning);
             task.ContinueWith(t => BeginInvoke((Action)(() => FinishFoodtrace(t))));
         }
 
@@ -1772,11 +1798,12 @@ namespace GoodBalanceDaily
             var res = t.Result;
             foreach (var r in res) Log("  식약처 · " + Path.GetFileName(r.File) + ": " + (r.Message ?? "확인 필요").Replace("\n", " / "));
             int sent = res.Count(r => r.Sent);
-            bool all = sent == res.Count;
+            bool all = res.All(r => r.Sent || r.Skipped);
             SetStatus(all ? "식약처 전송을 마쳤어요 · " + DateTime.Now.ToString("HH:mm") : "식약처 올리기를 확인해 주세요",
                 sent + "/" + res.Count + "개 파일 전송", all ? StatusKind.Done : StatusKind.Warn);
-            Ui.Alert(this, all ? "식약처 전송을 마쳤어요" : "확인이 필요한 파일이 있어요",
-                string.Join("\n\n", res.Select(r => (r.Sent ? "✔ " : "• ") + Path.GetFileName(r.File) + "\n" + (r.Message ?? "확인 필요"))));
+            string text = string.Join("\n\n", res.Select(r => (r.Sent ? "✔ " : "• ") + Path.GetFileName(r.File) + "\n" + (r.Message ?? "확인 필요")));
+            if (all) { ShowToast("식약처에 " + sent + "개 파일을 전송했어요"); tray.ShowBalloonTip(5000, "식약처 전송을 마쳤어요", text, ToolTipIcon.Info); }
+            Ui.Alert(this, all ? "식약처 전송을 마쳤어요" : "확인이 필요한 파일이 있어요", text);
         }
 
         void CheckReminder()
@@ -1893,7 +1920,9 @@ namespace GoodBalanceDaily
                 flow.Controls.Add(h);
                 flow.Controls.Add(new StepRow("1", "아래 [식약처 올리기]를 누르면 Edge가 열리고 자동으로 로그인해요.", inner));
                 flow.Controls.Add(new StepRow("2", "출고관리 → 엑셀업로드 → 검증까지 프로그램이 해요. 창을 닫지 말아 주세요.", inner));
-                flow.Controls.Add(new StepRow("3", "검증을 통과하면 확인 창이 떠요. [전송하기]를 눌러야 신고돼요.", inner));
+                flow.Controls.Add(new StepRow("3", settings.FoodtraceAutoSend
+                    ? "검증을 통과하면 바로 전송해요. 오류가 있거나 이미 보낸 내용이면 보내지 않아요."
+                    : "검증을 통과하면 확인 창이 떠요. [전송하기]를 눌러야 신고돼요.", inner));
             }
             if (r.CashFile != null)
             {

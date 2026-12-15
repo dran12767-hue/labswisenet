@@ -41,6 +41,47 @@ namespace GoodBalanceDaily
         }
     }
 
+    // ── 식약처 전송 기록: 같은 내용(출고 행)을 두 번 보내지 않도록
+    // 파일 자체가 아니라 엑셀 안의 데이터 행으로 지문을 만들어서, 같은 판매현황을 다시 변환한 파일도 알아봐요.
+    static class SentLog
+    {
+        static string FilePath { get { return Path.Combine(AppPaths.DataDir, "식약처_전송기록.txt"); } }
+
+        public static string Key(string xlsx)
+        {
+            var rows = Xlsx.ReadFirstSheet(xlsx);
+            var sb = new StringBuilder();
+            foreach (var row in rows)
+            {
+                if (row.Key < 2) continue; // 1행 = 머리글
+                string line = string.Join("|", row.Value.OrderBy(c => c.Key).Select(c => c.Key + "=" + (c.Value ?? "").Trim()));
+                if (line.Replace("|", "").Length == 0) continue;
+                sb.Append(line).Append('\n');
+            }
+            if (sb.Length == 0) return null;
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Replace("-", "");
+        }
+
+        // 이미 보낸 기록이면 그때 정보(날짜, 파일 이름)를 돌려줘요
+        public static string Find(string key)
+        {
+            if (key == null || !File.Exists(FilePath)) return null;
+            foreach (var line in File.ReadAllLines(FilePath, Encoding.UTF8))
+            {
+                var p = line.Split('\t');
+                if (p.Length >= 3 && p[0] == key) return p[1] + " · " + p[2];
+            }
+            return null;
+        }
+
+        public static void Add(string key, string file, int rows)
+        {
+            if (key == null) return;
+            File.AppendAllText(FilePath, key + "\t" + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "\t" + Path.GetFileName(file) + "\t" + rows + "건" + Environment.NewLine, new UTF8Encoding(true));
+        }
+    }
+
     // ── Chrome DevTools Protocol 최소 클라이언트
     class Cdp : IDisposable
     {
@@ -147,6 +188,7 @@ namespace GoodBalanceDaily
     {
         public string File;
         public bool Sent;
+        public bool Skipped;   // 이미 보낸 내용이라 건너뜀
         public string Message;
     }
 
@@ -252,6 +294,10 @@ namespace GoodBalanceDaily
         void UploadOne(string file, FoodtraceFileResult r)
         {
             string name = Path.GetFileName(file);
+            string key = SentLog.Key(file);
+            if (key == null) throw new Exception("파일에 출고 정보가 없어요.");
+            string before = SentLog.Find(key);
+            if (before != null) { r.Skipped = true; r.Message = "이미 전송한 내용이라 건너뛰었어요 (" + before + ")"; return; }
             Say(name + " · 엑셀업로드 창을 여는 중이에요");
             while (dialogs.Count > 0) { Dictionary<string, object> d; dialogs.TryTake(out d); }
             while (choosers.Count > 0) { Dictionary<string, object> d; choosers.TryTake(out d); }
@@ -310,6 +356,7 @@ namespace GoodBalanceDaily
                     string dm = Msg(done);
                     r.Sent = dm.Contains("전송하였습니다") || dm.Contains("전송했");
                     r.Message = r.Sent ? rows + "건 전송했어요" : "사이트 메시지: " + dm;
+                    if (r.Sent) try { SentLog.Add(key, file, rows); } catch { }
                     return;
                 }
                 else
