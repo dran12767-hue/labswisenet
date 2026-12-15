@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>QR 포스터 만들기</title>
-<meta name="claude:search" content="QR 코드 이미지를 끌어다 놓고 제목, 안내 문구, 프로그램 이름을 입력하면 세로형 QR 안내 포스터를 PNG로 만들어 주는 도구입니다. 위쪽은 색상 또는 배경 이미지, 가운데에 둥근 상자 속 QR, 아래에 큰 이름이 들어갑니다. 글꼴과 저장 크기를 고를 수 있고 토스 스타일의 깔끔한 화면입니다. QR 포스터 생성기, QR 안내문 만들기.">
+<meta name="claude:search" content="QR 코드 이미지를 끌어다 놓고 템플릿을 고른 뒤 제목, 안내 문구, 이름을 입력하면 세로형 QR 안내 포스터를 PNG로 만들어 주는 도구입니다. 남색 기본형과 단계 안내형 템플릿이 있고, 색상, 배경 이미지, 글꼴, 저장 크기를 바꿀 수 있습니다. 토스 스타일의 깔끔한 화면입니다. QR 포스터 생성기, QR 안내문 만들기.">
 <meta name="claude:search-lang" content="ko">
 <link rel="icon" type="image/png" href="icon.png">
-<!-- 빌드할 때 프리텐다드 글꼴(src/fonts)이 이 자리에 들어가요. 그 전에는 인터넷 글꼴을 써요. -->
+<!-- 빌드할 때 프리텐다드 글꼴(source/fonts)이 이 자리에 들어가요. 그 전에는 인터넷 글꼴을 써요. -->
 <style id="embedded-fonts">/*EMBEDDED_FONTS*/</style>
 <link rel="stylesheet" id="cdn-pretendard" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&family=Nanum+Gothic:wght@400;700;800&family=Nanum+Myeongjo:wght@400;700;800&family=Gowun+Dodum&family=Do+Hyeon&family=Jua&family=Black+Han+Sans&display=swap">
@@ -37,6 +37,18 @@
   .section-title { font-size: 13px; font-weight: 600; color: var(--grey500); margin: 28px 0 12px; }
   .section-title:first-of-type { margin-top: 0; }
 
+  /* 템플릿 */
+  .tpls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .tpl {
+    border: 0; background: var(--grey100); border-radius: 16px; padding: 12px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; font: inherit;
+    transition: background .12s, box-shadow .12s;
+  }
+  .tpl:hover { background: var(--grey200); }
+  .tpl.on { background: var(--blue-soft); box-shadow: inset 0 0 0 2px var(--blue); }
+  .tpl canvas { width: 84px; height: auto; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.08); background: #fff; }
+  .tpl span { font-size: 14px; font-weight: 600; color: var(--grey900); }
+
   .drop {
     border-radius: 18px; background: var(--grey50); border: 2px dashed var(--grey300);
     padding: 26px 20px; text-align: center; cursor: pointer; transition: all .15s ease;
@@ -56,24 +68,35 @@
 
   .field { margin-bottom: 14px; }
   .field label { display: block; font-size: 14px; font-weight: 500; color: var(--grey700); margin-bottom: 8px; }
-  .field input[type=text] {
+  .field input[type=text], .field textarea {
     width: 100%; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--grey100);
-    font: inherit; font-size: 16px; color: var(--grey900); transition: box-shadow .15s; user-select: text;
+    font: inherit; font-size: 16px; line-height: 1.55; color: var(--grey900); transition: box-shadow .15s;
+    user-select: text; resize: none; display: block;
   }
-  .field input[type=text]:focus { outline: none; box-shadow: inset 0 0 0 2px var(--blue); background: #fff; }
+  .field input[type=text]:focus, .field textarea:focus { outline: none; box-shadow: inset 0 0 0 2px var(--blue); background: #fff; }
   .hint { font-size: 13px; color: var(--grey500); margin: -4px 0 14px; }
   .hint b { color: var(--blue); font-weight: 600; }
+  .row-label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .row-label label { margin: 0; }
+  .toggle { position: relative; width: 44px; height: 26px; flex-shrink: 0; }
+  .toggle input { opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; position: absolute; z-index: 1; }
+  .toggle span { position: absolute; inset: 0; border-radius: 13px; background: var(--grey300); transition: background .15s; }
+  .toggle span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+  .toggle input:checked + span { background: var(--blue); }
+  .toggle input:checked + span::after { transform: translateX(18px); }
 
+  .color-row { margin-bottom: 16px; }
+  .color-row .lbl { font-size: 14px; font-weight: 500; color: var(--grey700); margin-bottom: 10px; }
   .swatches { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .sw {
-    width: 36px; height: 36px; border-radius: 50%; cursor: pointer; border: 0; padding: 0;
-    box-shadow: 0 0 0 1px rgba(0,0,0,.06) inset; position: relative; transition: transform .1s;
+    width: 34px; height: 34px; border-radius: 50%; cursor: pointer; border: 0; padding: 0;
+    box-shadow: 0 0 0 1px rgba(0,0,0,.08) inset; position: relative; transition: transform .1s;
   }
   .sw:hover { transform: scale(1.08); }
   .sw.on::after {
     content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--blue);
   }
-  .custom { position: relative; width: 36px; height: 36px; border-radius: 50%; overflow: hidden;
+  .custom { position: relative; width: 34px; height: 34px; border-radius: 50%; overflow: visible;
     background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); cursor: pointer; }
   .custom input { opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 
@@ -112,9 +135,25 @@
   .local-list div:hover { background: var(--grey100); }
   .local-list div small { font-family: Pretendard, "Malgun Gothic", sans-serif; font-size: 12px; color: var(--grey500); margin-left: 8px; }
 
-  .bottom { padding: 16px 28px 24px; }
+  .sizes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .size {
+    border: 0; background: var(--grey100); border-radius: 14px; padding: 11px 8px; cursor: pointer; font: inherit;
+    display: flex; flex-direction: column; align-items: center; gap: 2px; transition: background .12s, box-shadow .12s;
+  }
+  .size:hover { background: var(--grey200); }
+  .size.on { background: var(--blue-soft); box-shadow: inset 0 0 0 2px var(--blue); }
+  .size b { font-size: 15px; font-weight: 700; color: var(--grey900); }
+  .size small { font-size: 12px; color: var(--grey600); }
+
+  .bottom { padding: 16px 28px 24px; display: flex; gap: 8px; }
+  .secondary {
+    flex: 0 0 120px; padding: 17px; border: 0; border-radius: 16px; background: var(--blue-soft); color: var(--blue);
+    font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; transition: background .15s, transform .05s;
+  }
+  .secondary:hover { background: #d6e8ff; }
+  .secondary:active { transform: scale(.98); }
   .primary {
-    width: 100%; padding: 17px; border: 0; border-radius: 16px; background: var(--blue); color: #fff;
+    flex: 1; width: 100%; padding: 17px; border: 0; border-radius: 16px; background: var(--blue); color: #fff;
     font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; transition: background .15s, transform .05s;
   }
   .primary:hover { background: var(--blue-hover); }
@@ -123,7 +162,7 @@
   /* 오른쪽 미리보기 */
   .preview { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
   .preview canvas {
-    height: min(640px, calc(100vh - 120px)); aspect-ratio: 5 / 7; width: auto;
+    height: min(640px, calc(100vh - 120px)); width: auto;
     border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.08);
   }
   .preview .cap { font-size: 14px; color: var(--grey500); }
@@ -149,7 +188,10 @@
   <section class="card settings">
     <div class="scroll">
       <h1>QR 포스터 만들기</h1>
-      <p class="sub">QR 이미지를 끌어다 놓고 문구만 입력하면<br>포스터를 PNG로 만들어 드려요.</p>
+      <p class="sub">템플릿을 고르고 QR 이미지를 끌어다 놓으면<br>포스터를 PNG로 만들어 드려요.</p>
+
+      <div class="section-title">템플릿</div>
+      <div class="tpls" id="tpls"></div>
 
       <div class="section-title">QR 이미지</div>
       <div class="drop" id="drop">
@@ -166,21 +208,24 @@
 
       <div class="section-title">문구</div>
       <div class="field">
-        <label for="line1">큰 제목 첫째 줄</label>
-        <input type="text" id="line1" value="진료 후 **맞춤 영양 처방**">
+        <label for="title" id="titleLabel">큰 제목</label>
+        <textarea id="title" rows="2"></textarea>
       </div>
       <div class="field">
-        <label for="line2">큰 제목 둘째 줄</label>
-        <input type="text" id="line2" value="내용을 메세지로 전달드립니다.">
+        <label for="subText" id="subLabel">안내 문구</label>
+        <textarea id="subText" rows="1"></textarea>
       </div>
-      <p class="hint">굵게 쓰고 싶은 부분은 <b>**이렇게**</b> 감싸 주세요.</p>
-      <div class="field">
-        <label for="note">작은 안내 문구</label>
-        <input type="text" id="note" value="※ 기본 정보를 작성해 주시면 진료에 활용됩니다.">
+      <p class="hint">줄을 바꾸려면 Enter, 굵게 쓰려면 <b>**이렇게**</b> 감싸 주세요.</p>
+      <div class="field" id="badgeField">
+        <div class="row-label">
+          <label for="badge">말풍선 배지</label>
+          <div class="toggle"><input type="checkbox" id="badgeOn" aria-label="배지 보이기"><span></span></div>
+        </div>
+        <input type="text" id="badge">
       </div>
       <div class="field">
-        <label for="name">아래 프로그램 이름</label>
-        <input type="text" id="name" value="프로그램 이름">
+        <label for="name">아래 이름</label>
+        <input type="text" id="name">
       </div>
 
       <div class="section-title">글꼴</div>
@@ -198,19 +243,15 @@
         <input type="text" id="localSearch" placeholder="글꼴 이름 검색">
         <div class="local-list" id="localList"></div>
       </div>
-      <input type="hidden" id="titleFont" value="Pretendard">
-      <input type="hidden" id="nameFont" value="Pretendard">
 
-      <div class="section-title">위쪽 배경</div>
-      <div class="swatches" id="swatches"></div>
-      <input type="hidden" id="bg" value="#053869">
-      <p class="hint" style="margin:10px 0 12px">색상은 QR 테두리에도 쓰여요.</p>
+      <div class="section-title">색상</div>
+      <div id="colors"></div>
+
+      <div class="section-title">위쪽 배경 이미지 (선택)</div>
       <div class="drop" id="bgDrop">
-        <div class="icon" id="bgIcon">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#3182f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
-        </div>
+        <div class="icon" id="bgIcon"></div>
         <div class="txt">
-          <div class="t1" id="bgT1">배경 이미지 넣기 (선택)</div>
+          <div class="t1" id="bgT1">배경 이미지 넣기</div>
           <div class="t2" id="bgSizeHint"></div>
         </div>
       </div>
@@ -223,17 +264,13 @@
         </div>
         <div class="font-actions"><button class="ghost" id="bgRemove">배경 이미지 빼기</button></div>
       </div>
-      <input type="hidden" id="dim" value="0.25">
 
-      <div class="section-title">저장 크기</div>
-      <div class="seg" id="seg">
-        <button data-v="2">보통 1000px</button>
-        <button data-v="3">인쇄 1500px</button>
-        <button data-v="4">크게 2000px</button>
-      </div>
-      <input type="hidden" id="scale" value="3">
+      <div class="section-title">크기</div>
+      <div class="sizes" id="sizes"></div>
+      <p class="hint" id="sizeHint" style="margin-top:10px"></p>
     </div>
     <div class="bottom">
+      <button class="secondary" id="printBtn">인쇄하기</button>
       <button class="primary" id="download">PNG로 저장하기</button>
     </div>
   </section>
@@ -248,23 +285,96 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const W = 500, H = 700;
 const UI_FONT = 'Pretendard, "Malgun Gothic", sans-serif';
 const $ = id => document.getElementById(id);
-const fam = id => `"${$(id).value}", Pretendard, "Malgun Gothic", sans-serif`;
-const fields = ['line1', 'line2', 'note', 'name', 'bg', 'scale', 'titleFont', 'nameFont', 'dim'];
-// 포스터 배치 (기준 500 × 700, 저장할 때 배율만큼 커짐)
-// 원본 포스터를 픽셀로 재서 맞춘 값 (y는 글자 아랫선 기준)
-const LAYOUT = {
-  line1: { y: 128, size: 44.7, ls: 0,    weight: 500 },
-  line2: { y: 180, size: 40.5, ls: -1.9, weight: 500 },
-  note:  { y: 226, size: 21.5, ls: 0.9,  weight: 400 },
-  name:  { y: 663, size: 45,   ls: 0.8 },
+const IMG_ICON = `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#3182f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>`;
+
+// ---------- 템플릿 ----------
+// 각 템플릿은 원본 포스터를 픽셀로 재서 맞춘 값이에요. (기준 크기, 저장할 때 배율만큼 커짐)
+// 글자 y는 글자 아랫선(baseline) 기준, ls는 글자 간격(px)
+const TEMPLATES = {
+  classic: {
+    label: '남색 기본',
+    W: 500, H: 700,
+    bgArea: 418,                       // 위쪽 배경(색상·이미지) 높이
+    box: { x: 70, y: 242, size: 360, border: 9, pad: 17, radius: 30 },
+    titleLabel: '큰 제목 (2줄)', subLabel: '작은 안내 문구 (1줄)',
+    title: [
+      { y: 128, size: 44.7, ls: 0, weight: 500 },
+      { y: 180, size: 40.5, ls: -1.9, weight: 500 },
+    ],
+    sub: [{ y: 226, size: 21.5, ls: 0.9, weight: 400 }],
+    name: { y: 663, size: 45, ls: 0.8, color: '#333333' },
+    colors: [
+      { key: 'bg', label: '위쪽 배경 · QR 테두리', presets: ['#053869', '#3182f6', '#191f28', '#00a661', '#f04452', '#7b4dff'] },
+    ],
+    defaults: {
+      title: '진료 후 **맞춤 영양 처방**\n내용을 메세지로 전달드립니다.',
+      sub: '※ 기본 정보를 작성해 주시면 진료에 활용됩니다.',
+      colors: { bg: '#053869' },
+    },
+    titleColor: c => '#ffffff', subColor: c => '#ffffff', borderColor: c => c.bg,
+  },
+  guide: {
+    label: '단계 안내',
+    W: 500, H: 705,
+    bgArea: 359,
+    band: { y: 359, h: 19 },           // 위쪽 배경 아래 굵은 띠
+    box: { x: 126, y: 228, size: 248, border: 7, pad: 18, radius: 14 },
+    badge: { cx: 387, cy: 222.5, h: 44 },
+    titleLabel: '큰 제목 (3줄)', subLabel: '안내 단계 (3줄)',
+    title: [
+      { y: 79.5, size: 39, ls: 2.6, weight: 500 },
+      { y: 132, size: 38, ls: 2.4, weight: 400 },
+      { y: 187, size: 38.5, ls: 2.6, weight: 400 },
+    ],
+    sub: [
+      { y: 513, size: 19, ls: 1, weight: 400, bold: 700 },
+      { y: 552, size: 19, ls: 1, weight: 400, bold: 700 },
+      { y: 590, size: 19, ls: 1, weight: 400, bold: 700 },
+    ],
+    name: { y: 659, size: 37.5, ls: 1.3, color: '#383433' },
+    colors: [
+      { key: 'bg', label: '위쪽 배경', presets: ['#efefe7', '#f3f0ea', '#e9f0ea', '#eaf1f8', '#f8eeea', '#f2f4f6'] },
+      { key: 'accent', label: '띠 · QR 테두리', presets: ['#99958a', '#7d8b7f', '#8a9bb0', '#b09c86', '#6b7684', '#3f4a44'] },
+      { key: 'title', label: '제목 글자', presets: ['#556e61', '#3d4a42', '#2f4a6e', '#5b4a3a', '#191f28', '#ffffff'] },
+    ],
+    defaults: {
+      title: '**나에게 필요한 영양제**\n상담, 진료 전\n미리 준비해 주세요',
+      sub: '1) 상단의 **QR코드를 스캔**해주세요.\n2) **환자등록을 완료**해 주세요.\n3) 진료 시 원장님이 **영양제 상담**을 진행해 드립니다.',
+      badge: '알림톡 발송', badgeOn: true,
+      colors: { bg: '#efefe7', accent: '#99958a', title: '#556e61' },
+    },
+    titleColor: c => c.title, subColor: c => '#1f1f1f', borderColor: c => c.accent,
+  },
+  pick: {
+    label: '원장님 추천',
+    W: 500, H: 707,
+    bgArea: 405,
+    band: { y: 405, h: 20 },
+    box: { x: 85, y: 213.5, size: 330, border: 8, pad: 15, radius: 20 },
+    titleLabel: '큰 제목 (2줄)', subLabel: '',
+    title: [
+      { y: 113, size: 47, ls: 1.8, weight: 800 },
+      { y: 170, size: 47, ls: 1.8, weight: 800 },
+    ],
+    sub: [],
+    name: { y: 618, size: 40, ls: -0.9, color: '#333333' },
+    colors: [
+      { key: 'bg', label: '위쪽 배경', presets: ['#efeee8', '#f3f0ea', '#e9f0ea', '#eaf1f8', '#f8eeea', '#f2f4f6'] },
+      { key: 'accent', label: '띠 · QR 테두리', presets: ['#9c978c', '#7d8b7f', '#8a9bb0', '#b09c86', '#6b7684', '#3f4a44'] },
+      { key: 'title', label: '제목 글자', presets: ['#556b5f', '#3d4a42', '#2f4a6e', '#5b4a3a', '#191f28', '#ffffff'] },
+    ],
+    defaults: {
+      title: '원장님이 직접\n픽(Pick)한 영양제',
+      sub: '',
+      colors: { bg: '#efeee8', accent: '#9c978c', title: '#556b5f' },
+    },
+    titleColor: c => c.title, subColor: c => '#1f1f1f', borderColor: c => c.accent,
+  },
 };
-const BOX = { x: 70, y: 242, size: 360, border: 9, pad: 17, radius: 30 };
-const SPLIT_Y = 418;                                          // 위쪽 배경 높이
-const QR_INNER = BOX.size - BOX.border * 2 - BOX.pad * 2;     // QR이 들어가는 칸
-let bgImg = null;
+
+// ---------- 설정 (자동 저장) ----------
 const FONTS = [
   { family: 'Pretendard', label: '프리텐다드' },
   { family: 'Noto Sans KR', label: '본고딕' },
@@ -276,124 +386,80 @@ const FONTS = [
   { family: 'Jua', label: '주아' },
   { family: 'Black Han Sans', label: '검은고딕' },
 ];
-let fontTarget = 'titleFont';
-const PRESETS = ['#053869', '#3182f6', '#191f28', '#00a661', '#f04452', '#7b4dff'];
-let qrImg = null;
 
-// 저장된 입력값 불러오기
+// 크기: 인쇄 용지는 300dpi로 만들어요
+const DPI = 300;
+const SIZES = [
+  { id: '64x91', label: '64 × 91mm', sub: '포스터 카드', file: '64x91mm', mm: [64, 91] },
+  { id: 'a6', label: 'A6', sub: '105 × 148mm', file: 'A6', mm: [105, 148] },
+  { id: 'a5', label: 'A5', sub: '148 × 210mm', file: 'A5', mm: [148, 210] },
+  { id: 'a4', label: 'A4', sub: '210 × 297mm', file: 'A4', mm: [210, 297] },
+  { id: 'px', label: '화면용', sub: '가로 1500px', file: '1500px', px: 1500 },
+];
+const mmToPx = mm => Math.round(mm / 25.4 * DPI);
+const sizeDef = () => SIZES.find(s => s.id === state.size) || SIZES[0];
+// 저장할 그림 크기와 배율 (용지 비율이 조금 달라도 꽉 채우고 넘치는 가장자리만 살짝 잘림)
+function outSize(T, sz = sizeDef()) {
+  const w = sz.mm ? mmToPx(sz.mm[0]) : sz.px;
+  const h = sz.mm ? mmToPx(sz.mm[1]) : Math.round(sz.px * T.H / T.W);
+  return { w, h, scale: Math.max(w / T.W, h / T.H) };
+}
+
+const state = {
+  template: 'classic',
+  name: '프로그램 이름',
+  size: '64x91', dim: '0.25',
+  titleFont: 'Pretendard', nameFont: 'Pretendard',
+  t: {},   // 템플릿마다 따로 저장: { title, sub, badge, badgeOn, colors }
+};
+const tplState = id => {
+  if (!state.t[id]) state.t[id] = JSON.parse(JSON.stringify(TEMPLATES[id].defaults));
+  const s = state.t[id], d = TEMPLATES[id].defaults;
+  s.colors = Object.assign({}, d.colors, s.colors);
+  for (const k of ['title', 'sub', 'badge', 'badgeOn']) if (s[k] == null && d[k] != null) s[k] = d[k];
+  return s;
+};
+
 try {
-  const saved = JSON.parse(localStorage.getItem('qrPosterSettings') || '{}');
-  fields.forEach(f => { if (saved[f] != null) $(f).value = saved[f]; });
-} catch (e) {}
-
-function saveSettings() {
-  const obj = {};
-  fields.forEach(f => obj[f] = $(f).value);
-  try { localStorage.setItem('qrPosterSettings', JSON.stringify(obj)); } catch (e) {}
-}
-
-// 색상 버튼
-function buildSwatches() {
-  const box = $('swatches');
-  box.innerHTML = '';
-  const cur = $('bg').value.toLowerCase();
-  PRESETS.forEach(c => {
-    const b = document.createElement('button');
-    b.className = 'sw' + (c === cur ? ' on' : '');
-    b.style.background = c;
-    b.title = c;
-    b.onclick = () => { $('bg').value = c; buildSwatches(); render(); };
-    box.appendChild(b);
-  });
-  const custom = document.createElement('label');
-  custom.className = 'custom' + (PRESETS.includes(cur) ? '' : ' sw on');
-  custom.title = '직접 고르기';
-  custom.innerHTML = `<input type="color" value="${cur}">`;
-  custom.querySelector('input').addEventListener('input', e => { $('bg').value = e.target.value; render(); });
-  custom.querySelector('input').addEventListener('change', buildSwatches);
-  box.appendChild(custom);
-}
-
-// 저장 크기 버튼 + 권장 이미지 크기 안내
-function buildSeg() {
-  document.querySelectorAll('#seg button').forEach(b => {
-    b.classList.toggle('on', b.dataset.v === $('scale').value);
-    b.onclick = () => { $('scale').value = b.dataset.v; buildSeg(); saveSettings(); };
-  });
-  updateSizeHints();
-}
-
-function updateSizeHints() {
-  const s = Number($('scale').value);
-  const qr = Math.ceil(QR_INNER * s / 10) * 10;
-  const bw = W * s, bh = Math.round(SPLIT_Y * s);
-  $('qrSizeHint').innerHTML = `권장 크기 <b>${qr} × ${qr}px 이상</b> · 정사각형`;
-  $('bgSizeHint').innerHTML = `권장 크기 <b>${bw} × ${bh}px</b> · 비율이 다르면 가운데 기준으로 잘려요`;
-}
-
-function buildDim() {
-  document.querySelectorAll('#dimSeg button').forEach(b => {
-    b.classList.toggle('on', b.dataset.v === $('dim').value);
-    b.onclick = () => { $('dim').value = b.dataset.v; buildDim(); render(); };
-  });
-  $('bgOptions').style.display = bgImg ? 'block' : 'none';
-}
-
-function setBgImage(img, url, name) {
-  bgImg = img;
-  if (img) {
-    $('bgIcon').innerHTML = `<img src="${url}" alt="" style="object-fit:cover">`;
-    $('bgT1').textContent = name || '배경 이미지';
-    const s = Number($('scale').value);
-    if (img.width < W * s * 0.8) toast('배경 이미지가 작아서 흐릿하게 보일 수 있어요');
-  } else {
-    $('bgIcon').innerHTML = `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#3182f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>`;
-    $('bgT1').textContent = '배경 이미지 넣기 (선택)';
-  }
-  buildDim();
-  render();
-}
-
-function loadBgFile(file) {
-  if (!file || !file.type.startsWith('image/')) { toast('이미지 파일만 넣을 수 있어요'); return; }
-  const reader = new FileReader();
-  reader.onload = () => {
-    const img = new Image();
-    img.onload = () => {
-      setBgImage(img, reader.result, file.name);
-      try { localStorage.setItem('qrPosterBg', JSON.stringify({ data: reader.result, name: file.name })); }
-      catch (e) { /* 너무 크면 다음 실행 때는 저장 안 됨 */ }
-      toast('배경 이미지를 넣었어요');
-    };
-    img.onerror = () => toast('이미지를 열 수 없어요');
-    img.src = reader.result;
-  };
-  reader.readAsDataURL(file);
-}
-
-// 지난번 배경 이미지 불러오기
-try {
-  const saved = JSON.parse(localStorage.getItem('qrPosterBg') || 'null');
-  if (saved) {
-    const img = new Image();
-    img.onload = () => setBgImage(img, saved.data, saved.name);
-    img.src = saved.data;
+  const saved = JSON.parse(localStorage.getItem('qrPosterState') || 'null');
+  if (saved) Object.assign(state, saved);
+  else {
+    // 이전 버전에서 쓰던 입력값 옮겨오기
+    const old = JSON.parse(localStorage.getItem('qrPosterSettings') || 'null');
+    if (old) {
+      for (const k of ['name', 'dim', 'titleFont', 'nameFont']) if (old[k] != null) state[k] = old[k];
+      const c = tplState('classic');
+      if (old.line1 != null || old.line2 != null) c.title = [old.line1 || '', old.line2 || ''].join('\n');
+      if (old.note != null) c.sub = old.note;
+      if (old.bg) c.colors.bg = old.bg;
+    }
   }
 } catch (e) {}
+if (!TEMPLATES[state.template]) state.template = 'classic';
+if (!SIZES.some(s => s.id === state.size)) state.size = '64x91';
 
-// "**굵게**" 표시를 조각으로 나누기
+function saveState() {
+  try { localStorage.setItem('qrPosterState', JSON.stringify(state)); } catch (e) {}
+}
+
+const tpl = () => TEMPLATES[state.template];
+const cur = () => tplState(state.template);
+const fam = f => `"${f}", Pretendard, "Malgun Gothic", sans-serif`;
+let qrImg = null, bgImg = null;
+
+// ---------- 그리기 ----------
 function parseRich(text) {
   return text.split('**').map((t, i) => ({ text: t, bold: i % 2 === 1 })).filter(p => p.text);
 }
 
-// spec: { y, size, ls(글자 간격), weight }
-function drawRichLine(ctx, text, spec, color, maxWidth) {
+// spec: { y, size, ls, weight, bold }
+function drawRichLine(ctx, W, text, spec, color, family, maxWidth) {
+  if (!text) return;
   // ※ 기호는 원본처럼 크게 보이도록 맑은 고딕으로 그림
   const segs = [];
   parseRich(text).forEach(p => p.text.split(/(※)/).filter(Boolean)
     .forEach(t => segs.push({ text: t, bold: p.bold, sym: t === '※' })));
-  const family = fam('titleFont');
-  const fontFor = (p, s) => `${p.bold ? 800 : spec.weight} ${s}px ${p.sym ? '"Malgun Gothic", ' : ''}${family}`;
+  const fontFor = (p, s) => `${p.bold ? (spec.bold || 800) : spec.weight} ${s}px ${p.sym ? '"Malgun Gothic", ' : ''}${family}`;
   ctx.letterSpacing = `${spec.ls}px`;
   const measure = s => segs.reduce((w, p) => { ctx.font = fontFor(p, s); return w + ctx.measureText(p.text).width; }, 0) - spec.ls;
   let s = spec.size;
@@ -420,51 +486,105 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function draw(canvas, scale) {
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+const qrInner = T => T.box.size - T.box.border * 2 - T.box.pad * 2;
 
-  const bg = $('bg').value;
-  const box = BOX;
-  const splitY = SPLIT_Y;
+// 노란 말풍선 배지 (말풍선 아이콘 + 문구)
+function drawBadge(ctx, T, text) {
+  const b = T.badge;
+  ctx.font = `700 17px ${UI_FONT}`;
+  ctx.letterSpacing = '0px';
+  const tw = ctx.measureText(text).width;
+  const icon = 37, gap = 6, padL = 6, padR = 10;
+  const w = padL + icon + gap + tw + padR, h = b.h;
+  const x = b.cx - w / 2, y = b.cy - h / 2;
+  ctx.fillStyle = '#f9df10';
+  roundRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  // 말풍선
+  const bx = x + padL + icon / 2, by = b.cy - 1.5;
+  ctx.fillStyle = '#3b1e1e';
+  ctx.beginPath();
+  ctx.ellipse(bx, by, icon / 2, 13.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(bx - 9, by + 9);
+  ctx.lineTo(bx - 12, by + 17);
+  ctx.lineTo(bx - 2, by + 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f9df10';
+  ctx.font = `800 11px ${UI_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('TALK', bx, by + 0.5);
+  // 문구
+  ctx.fillStyle = '#1a1a1a';
+  ctx.font = `700 17px ${UI_FONT}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(text, x + padL + icon + gap, b.cy + 0.5);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function draw(canvas, scale, id = state.template, opts = {}) {
+  const T = TEMPLATES[id], S = tplState(id), C = S.colors;
+  const W = T.W, H = T.H;
+  const ctx = canvas.getContext('2d');
+  if (opts.out) {
+    // 정해진 크기(용지)에 맞춰 가운데 정렬, 넘치는 가장자리는 잘림
+    const o = opts.out;
+    canvas.width = o.w;
+    canvas.height = o.h;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, o.w, o.h);
+    ctx.setTransform(o.scale, 0, 0, o.scale, (o.w - W * o.scale) / 2, (o.h - H * o.scale) / 2);
+  } else {
+    canvas.width = Math.round(W * scale);
+    canvas.height = Math.round(H * scale);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  }
+  const titleFam = fam(state.titleFont), nameFam = fam(state.nameFont);
 
   // 배경
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, splitY);
-  if (bgImg) {
-    // 영역을 꽉 채우고 넘치는 부분은 가운데 기준으로 잘라냄
-    const r = Math.max(W / bgImg.width, splitY / bgImg.height);
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, T.bgArea);
+  if (bgImg && !opts.thumb) {
+    const r = Math.max(W / bgImg.width, T.bgArea / bgImg.height);
     const w = bgImg.width * r, h = bgImg.height * r;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, W, splitY);
+    ctx.rect(0, 0, W, T.bgArea);
     ctx.clip();
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(bgImg, (W - w) / 2, (splitY - h) / 2, w, h);
-    const dim = Number($('dim').value);
-    if (dim > 0) { ctx.fillStyle = `rgba(0,0,0,${dim})`; ctx.fillRect(0, 0, W, splitY); }
+    ctx.drawImage(bgImg, (W - w) / 2, (T.bgArea - h) / 2, w, h);
+    const dim = Number(state.dim);
+    if (dim > 0) { ctx.fillStyle = `rgba(0,0,0,${dim})`; ctx.fillRect(0, 0, W, T.bgArea); }
     ctx.restore();
+  }
+  if (T.band) {
+    ctx.fillStyle = C.accent;
+    ctx.fillRect(0, T.band.y, W, T.band.h);
   }
 
   // 제목, 안내 문구
-  drawRichLine(ctx, $('line1').value, LAYOUT.line1, '#ffffff', W - 30);
-  drawRichLine(ctx, $('line2').value, LAYOUT.line2, '#ffffff', W - 30);
-  drawRichLine(ctx, $('note').value, LAYOUT.note, '#ffffff', W - 30);
+  const tLines = (S.title || '').split('\n');
+  T.title.forEach((spec, i) => drawRichLine(ctx, W, tLines[i] || '', spec, T.titleColor(C), titleFam, W - 30));
+  const sLines = (S.sub || '').split('\n');
+  T.sub.forEach((spec, i) => drawRichLine(ctx, W, sLines[i] || '', spec, T.subColor(C), titleFam, W - 30));
 
   // QR 상자 (테두리 + 흰 바탕)
-  ctx.fillStyle = bg;
+  const box = T.box;
+  ctx.fillStyle = T.borderColor(C);
   roundRect(ctx, box.x, box.y, box.size, box.size, box.radius);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  roundRect(ctx, box.x + box.border, box.y + box.border, box.size - box.border * 2, box.size - box.border * 2, box.radius - box.border);
+  roundRect(ctx, box.x + box.border, box.y + box.border, box.size - box.border * 2, box.size - box.border * 2, Math.max(box.radius - box.border, 2));
   ctx.fill();
 
   // QR 이미지 (비율 유지해서 가운데)
-  const inner = QR_INNER;
+  const inner = qrInner(T);
   const ix = box.x + box.border + box.pad, iy = box.y + box.border + box.pad;
   if (qrImg) {
     const r = Math.min(inner / qrImg.width, inner / qrImg.height);
@@ -473,36 +593,149 @@ function draw(canvas, scale) {
     ctx.drawImage(qrImg, ix + (inner - w) / 2, iy + (inner - h) / 2, w, h);
   } else {
     ctx.fillStyle = '#f2f4f6';
-    roundRect(ctx, ix, iy, inner, inner, 14);
+    roundRect(ctx, ix, iy, inner, inner, 12);
     ctx.fill();
-    ctx.fillStyle = '#8b95a1';
-    ctx.font = `600 18px ${UI_FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('QR 이미지를 끌어다 놓으세요', W / 2, iy + inner / 2 + 6);
+    if (!opts.thumb) {
+      ctx.fillStyle = '#8b95a1';
+      ctx.font = `600 ${inner > 250 ? 18 : 15}px ${UI_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('QR 이미지를 끌어다 놓으세요', W / 2, iy + inner / 2 + 6);
+    }
   }
 
-  // 아래 프로그램 이름
-  const name = $('name').value;
-  const nf = fam('nameFont');
-  const ns = LAYOUT.name;
+  // 배지
+  if (T.badge && S.badgeOn && S.badge) drawBadge(ctx, T, S.badge);
+
+  // 아래 이름
+  const name = state.name;
+  const ns = T.name;
   let s = ns.size;
   ctx.letterSpacing = `${ns.ls}px`;
-  ctx.font = `800 ${s}px ${nf}`;
-  while (ctx.measureText(name).width > W - 40 && s > 12) { s -= 1; ctx.font = `800 ${s}px ${nf}`; }
-  ctx.fillStyle = '#333333';
+  ctx.font = `800 ${s}px ${nameFam}`;
+  while (ctx.measureText(name).width > W - 40 && s > 12) { s -= 1; ctx.font = `800 ${s}px ${nameFam}`; }
+  ctx.fillStyle = ns.color;
   ctx.textAlign = 'left';
   const nw = ctx.measureText(name).width - ns.ls;
   ctx.fillText(name, (W - nw) / 2, ns.y);
   ctx.letterSpacing = '0px';
 }
 
+// 미리보기도 고른 용지 비율대로 보여줌
 function render() {
-  draw($('canvas'), 2);
-  saveSettings();
+  const T = tpl(), o = outSize(T);
+  const k = 1000 / o.w;
+  draw($('canvas'), 0, state.template, { out: { w: 1000, h: Math.round(o.h * k), scale: o.scale * k } });
+  saveState();
 }
 
-// 공유 링크에서는 Claude의 다운로드 기능으로 저장 (윈도우 프로그램에서는 없음)
-const claudeDownloads = window.claude?.use ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
+// ---------- 화면 구성 ----------
+function buildTemplates() {
+  const box = $('tpls');
+  box.innerHTML = '';
+  Object.entries(TEMPLATES).forEach(([id, T]) => {
+    const b = document.createElement('button');
+    b.className = 'tpl' + (id === state.template ? ' on' : '');
+    const c = document.createElement('canvas');
+    draw(c, 0.4, id, { thumb: true });
+    const label = document.createElement('span');
+    label.textContent = T.label;
+    b.append(c, label);
+    b.onclick = () => { state.template = id; applyTemplate(); };
+    box.appendChild(b);
+  });
+}
+
+function fitRows(el) { el.rows = Math.max(1, el.value.split('\n').length); }
+
+function applyTemplate() {
+  const T = tpl(), S = cur();
+  $('titleLabel').textContent = T.titleLabel;
+  $('subLabel').textContent = T.subLabel;
+  $('title').value = S.title || '';
+  $('subText').value = S.sub || '';
+  fitRows($('title')); fitRows($('subText'));
+  $('badgeField').style.display = T.badge ? 'block' : 'none';
+  $('subText').closest('.field').style.display = T.sub.length ? 'block' : 'none';
+  $('badge').value = S.badge || '';
+  $('badgeOn').checked = !!S.badgeOn;
+  $('badge').disabled = !S.badgeOn;
+  buildTemplates();
+  buildColors();
+  updateSizeHints();
+  render();
+}
+
+function buildColors() {
+  const T = tpl(), S = cur();
+  const wrap = $('colors');
+  wrap.innerHTML = '';
+  T.colors.forEach(def => {
+    const row = document.createElement('div');
+    row.className = 'color-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'lbl';
+    lbl.textContent = def.label;
+    const sws = document.createElement('div');
+    sws.className = 'swatches';
+    const curC = (S.colors[def.key] || '').toLowerCase();
+    def.presets.forEach(c => {
+      const b = document.createElement('button');
+      b.className = 'sw' + (c === curC ? ' on' : '');
+      b.style.background = c;
+      b.title = c;
+      b.onclick = () => { S.colors[def.key] = c; buildColors(); render(); buildTemplates(); };
+      sws.appendChild(b);
+    });
+    const custom = document.createElement('label');
+    custom.className = 'custom' + (def.presets.includes(curC) ? '' : ' sw on');
+    custom.title = '직접 고르기';
+    const inp = document.createElement('input');
+    inp.type = 'color';
+    inp.value = curC || '#000000';
+    inp.addEventListener('input', e => { S.colors[def.key] = e.target.value; render(); });
+    inp.addEventListener('change', () => { buildColors(); buildTemplates(); });
+    custom.appendChild(inp);
+    sws.appendChild(custom);
+    row.append(lbl, sws);
+    wrap.appendChild(row);
+  });
+}
+
+function buildSizes() {
+  const box = $('sizes');
+  box.innerHTML = '';
+  SIZES.forEach(sz => {
+    const b = document.createElement('button');
+    b.className = 'size' + (sz.id === state.size ? ' on' : '');
+    const t = document.createElement('b');
+    t.textContent = sz.label;
+    const s = document.createElement('small');
+    s.textContent = sz.sub;
+    b.append(t, s);
+    b.onclick = () => { state.size = sz.id; buildSizes(); render(); };
+    box.appendChild(b);
+  });
+  updateSizeHints();
+}
+
+function updateSizeHints() {
+  const T = tpl(), sz = sizeDef(), o = outSize(T, sz);
+  const s = o.scale;
+  const qr = Math.ceil(qrInner(T) * s / 10) * 10;
+  $('qrSizeHint').innerHTML = `권장 크기 <b>${qr} × ${qr}px 이상</b> · 정사각형`;
+  $('bgSizeHint').innerHTML = `권장 크기 <b>${Math.round(T.W * s)} × ${Math.round(T.bgArea * s)}px</b> · 비율이 다르면 가운데 기준으로 잘려요`;
+  $('sizeHint').textContent = sz.mm
+    ? `${o.w} × ${o.h}px (${DPI}dpi)로 저장돼요. 인쇄할 때 배율은 '실제 크기(100%)'로 해 주세요.`
+    : `${o.w} × ${o.h}px로 저장돼요. 화면이나 메신저로 보낼 때 좋아요.`;
+}
+
+function buildDim() {
+  document.querySelectorAll('#dimSeg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === state.dim);
+    b.onclick = () => { state.dim = b.dataset.v; buildDim(); render(); };
+  });
+  $('bgOptions').style.display = bgImg ? 'block' : 'none';
+}
 
 let toastTimer;
 function toast(msg) {
@@ -513,22 +746,64 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+// ---------- 문구 입력 ----------
+$('title').addEventListener('input', e => { cur().title = e.target.value; fitRows(e.target); render(); });
+$('subText').addEventListener('input', e => { cur().sub = e.target.value; fitRows(e.target); render(); });
+$('badge').addEventListener('input', e => { cur().badge = e.target.value; render(); });
+$('badgeOn').addEventListener('change', e => { cur().badgeOn = e.target.checked; $('badge').disabled = !e.target.checked; render(); buildTemplates(); });
+$('name').addEventListener('input', e => { state.name = e.target.value; render(); });
+
+// ---------- 배경 이미지 ----------
+function setBgImage(img, url, name) {
+  bgImg = img;
+  if (img) {
+    $('bgIcon').innerHTML = `<img src="${url}" alt="" style="object-fit:cover">`;
+    $('bgT1').textContent = name || '배경 이미지';
+    if (img.width < outSize(tpl()).w * 0.8) toast('배경 이미지가 작아서 흐릿하게 보일 수 있어요');
+  } else {
+    $('bgIcon').innerHTML = IMG_ICON;
+    $('bgT1').textContent = '배경 이미지 넣기';
+  }
+  buildDim();
+  render();
+}
+
+function loadBgFile(file) {
+  if (!file || !file.type.startsWith('image/')) { toast('이미지 파일만 넣을 수 있어요'); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      setBgImage(img, reader.result, file.name);
+      try { localStorage.setItem('qrPosterBg', JSON.stringify({ data: reader.result, name: file.name })); }
+      catch (e) { /* 너무 크면 다음 실행 때는 저장 안 됨 */ }
+      toast('배경 이미지를 넣었어요');
+    };
+    img.onerror = () => toast('이미지를 열 수 없어요');
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
 // ---------- 글꼴 ----------
+let fontTarget = 'titleFont';
+const customFonts = [];
+
 async function ensureFonts() {
   if (!document.fonts) return;
-  const sample = '가나다ABC' + $('line1').value + $('name').value;
-  await Promise.all(['titleFont', 'nameFont'].flatMap(id => [
-    document.fonts.load(`500 36px "${$(id).value}"`, sample),
-    document.fonts.load(`800 36px "${$(id).value}"`, sample),
-  ])).catch(() => {});
+  const S = cur();
+  const sample = '가나다ABC' + (S.title || '') + (S.sub || '') + state.name;
+  await Promise.all([state.titleFont, state.nameFont].flatMap(f => [400, 500, 700, 800]
+    .map(w => document.fonts.load(`${w} 36px "${f}"`, sample)))).catch(() => {});
 }
 
 async function setFont(family) {
-  $(fontTarget).value = family;
+  state[fontTarget] = family;
   buildFonts();
   render();
   await ensureFonts();
   render();
+  buildTemplates();
 }
 
 function buildFonts() {
@@ -536,17 +811,16 @@ function buildFonts() {
     b.classList.toggle('on', b.dataset.t === fontTarget);
     b.onclick = () => { fontTarget = b.dataset.t; buildFonts(); };
   });
-  const cur = $(fontTarget).value;
+  const curF = state[fontTarget];
   const list = [...FONTS];
-  // PC 글꼴이나 파일로 넣은 글꼴도 목록에 보이게
-  [$('titleFont').value, $('nameFont').value, ...customFonts].forEach(f => {
+  [state.titleFont, state.nameFont, ...customFonts].forEach(f => {
     if (!list.some(x => x.family === f)) list.push({ family: f, label: f });
   });
   const box = $('fonts');
   box.innerHTML = '';
   list.forEach(f => {
     const b = document.createElement('button');
-    b.className = 'font' + (f.family === cur ? ' on' : '');
+    b.className = 'font' + (f.family === curF ? ' on' : '');
     b.innerHTML = `<div class="sample"></div><div class="fname"></div>`;
     b.querySelector('.sample').textContent = '가나다 Aa';
     b.querySelector('.sample').style.fontFamily = `"${f.family}", ${UI_FONT}`;
@@ -556,7 +830,6 @@ function buildFonts() {
   });
 }
 
-const customFonts = [];
 async function loadFontFile(file) {
   try {
     const name = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
@@ -613,6 +886,7 @@ $('fontFile').addEventListener('change', e => { if (e.target.files[0]) loadFontF
 
 const isFontFile = f => f && /\.(ttf|otf|woff2?)$/i.test(f.name);
 
+// ---------- QR 이미지 ----------
 // QR 바깥의 흰 여백(또는 투명 여백)을 잘라내서 QR이 상자를 꽉 채우게 함
 function trimMargin(img) {
   const c = document.createElement('canvas');
@@ -657,7 +931,7 @@ function loadFile(file) {
   img.src = url;
 }
 
-// 창 어디에 끌어다 놓아도 QR로 들어가요
+// 창 어디에 끌어다 놓아도 QR로 들어가요 (배경 칸에 놓으면 배경 이미지)
 let dragDepth = 0;
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
 window.addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('overlay').classList.add('show'); });
@@ -669,10 +943,6 @@ window.addEventListener('dragover', e => {
   $('overlay').querySelector('div').textContent = onBg ? '여기에 놓으면 배경 이미지로 들어가요' : '여기에 놓으면 QR이 들어가요';
 });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('overlay').classList.remove('show'); $('bgDrop').classList.remove('target'); } });
-
-$('bgDrop').addEventListener('click', () => $('bgFile').click());
-$('bgFile').addEventListener('change', e => { loadBgFile(e.target.files[0]); e.target.value = ''; });
-$('bgRemove').addEventListener('click', () => { try { localStorage.removeItem('qrPosterBg'); } catch (e) {} setBgImage(null); toast('배경 이미지를 뺐어요'); });
 window.addEventListener('drop', e => {
   e.preventDefault();
   dragDepth = 0;
@@ -686,25 +956,92 @@ window.addEventListener('drop', e => {
   else if (!files.some(isFontFile)) loadFile(files[0]);
 });
 
+$('bgDrop').addEventListener('click', () => $('bgFile').click());
+$('bgFile').addEventListener('change', e => { loadBgFile(e.target.files[0]); e.target.value = ''; });
+$('bgRemove').addEventListener('click', () => { try { localStorage.removeItem('qrPosterBg'); } catch (e) {} setBgImage(null); toast('배경 이미지를 뺐어요'); });
 $('drop').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', e => { loadFile(e.target.files[0]); e.target.value = ''; });
 document.addEventListener('paste', e => {
+  if (e.target.matches?.('input, textarea')) return;
   const item = [...e.clipboardData.items].find(i => i.type.startsWith('image/'));
   if (item) loadFile(item.getAsFile());
 });
 
-['line1', 'line2', 'note', 'name'].forEach(f => $(f).addEventListener('input', render));
+// ---------- 저장 ----------
+// 공유 링크(Claude 아티팩트)에서는 Claude의 다운로드 기능으로 저장
+const claudeDownloads = window.claude?.use ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null);
+
+// 저장·인쇄용 그림 만들기
+async function renderOutput() {
+  await ensureFonts();
+  const c = document.createElement('canvas');
+  draw(c, 0, state.template, { out: outSize(tpl()) });
+  return c;
+}
+
+// PNG에 해상도(dpi) 정보 넣기 → 인쇄 프로그램이 실제 크기(mm)로 인식
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function withDpi(blob, dpi) {
+  const src = new Uint8Array(await blob.arrayBuffer());
+  const ppm = Math.round(dpi / 0.0254);
+  const chunk = new Uint8Array(21);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9);
+  chunk.set([0x70, 0x48, 0x59, 0x73], 4);            // "pHYs"
+  dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
+  dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const at = 33;                                        // PNG 서명(8) + IHDR(25) 바로 뒤
+  const out = new Uint8Array(src.length + 21);
+  out.set(src.subarray(0, at), 0);
+  out.set(chunk, at);
+  out.set(src.subarray(at), at + 21);
+  return new Blob([out], { type: 'image/png' });
+}
+
+// 인쇄: 고른 용지 크기 그대로 한 장에 인쇄 (화면용이면 A4 가운데)
+$('printBtn').addEventListener('click', async () => {
+  if (!qrImg) { toast('먼저 QR 이미지를 넣어 주세요'); return; }
+  const c = await renderOutput();
+  const url = c.toDataURL('image/png');
+  const sz = sizeDef();
+  const page = sz.mm ? `${sz.mm[0]}mm ${sz.mm[1]}mm` : 'A4';
+  const imgCss = sz.mm
+    ? `width:${sz.mm[0]}mm;height:${sz.mm[1]}mm`
+    : 'width:150mm;height:auto;margin:20mm auto 0';
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  const d = f.contentDocument;
+  d.open();
+  d.write(`<!DOCTYPE html><html><head><title>${(state.name || 'QR 포스터').replace(/[<>&]/g, '')}</title><style>@page{size:${page};margin:0}html,body{margin:0}img{display:block;${imgCss}}<\/style><\/head><body><img id="p" src="${url}"><\/body><\/html>`);
+  d.close();
+  const img = d.getElementById('p');
+  if (!img.complete) await new Promise(r => { img.onload = r; img.onerror = r; });
+  f.contentWindow.focus();
+  f.contentWindow.print();
+  setTimeout(() => f.remove(), 1000);
+});
+// 공유 링크(Claude 아티팩트) 안에서는 인쇄가 막혀 있어서 버튼을 숨김
+if (window.claude?.use) $('printBtn').style.display = 'none';
 
 $('download').addEventListener('click', async () => {
   if (!qrImg) { toast('먼저 QR 이미지를 넣어 주세요'); return; }
-  await ensureFonts();
-  const c = document.createElement('canvas');
-  draw(c, Number($('scale').value));
-  const blob = await new Promise(r => c.toBlob(r, 'image/png'));
-  const safe = ($('name').value || '').replace(/[\\/:*?"<>|]/g, '').trim() || 'QR포스터';
-  const filename = `${safe}_QR포스터.png`;
+  const c = await renderOutput();
+  const sz = sizeDef();
+  let blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  if (sz.mm) blob = await withDpi(blob, DPI);
+  const safe = (state.name || '').replace(/[\\/:*?"<>|]/g, '').trim() || 'QR포스터';
+  const filename = `${safe}_QR포스터_${sz.file}.png`;
 
-  // 공유 링크(Claude 아티팩트)에서 열었을 때
   if (window.claude?.use) {
     const dl = await claudeDownloads;
     if (dl) {
@@ -744,13 +1081,23 @@ $('download').addEventListener('click', async () => {
   toast('다운로드 폴더에 저장했어요');
 });
 
-buildSwatches();
-buildSeg();
+// ---------- 시작 ----------
+$('name').value = state.name;
+$('bgIcon').innerHTML = IMG_ICON;
+try {
+  const saved = JSON.parse(localStorage.getItem('qrPosterBg') || 'null');
+  if (saved) {
+    const img = new Image();
+    img.onload = () => setBgImage(img, saved.data, saved.name);
+    img.src = saved.data;
+  }
+} catch (e) {}
+buildSizes();
 buildDim();
 buildFonts();
-render();
-ensureFonts().then(render);
-if (document.fonts) document.fonts.ready.then(render);
+applyTemplate();
+ensureFonts().then(() => { render(); buildTemplates(); });
+if (document.fonts) document.fonts.ready.then(() => { render(); buildTemplates(); });
 </script>
 </body>
 </html>
