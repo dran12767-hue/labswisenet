@@ -395,12 +395,12 @@ def brochure_spread_html(products, title, show_price):
       text-align: center; font-size: 7.2pt; font-weight: 700; line-height: 1.3; padding: 2mm; }
     .L .bd b { font-size: 7pt; font-weight: 800; border-bottom: .3mm solid; margin-bottom: 1mm; padding-bottom: .2mm; }
     .R { padding: 16mm 14mm 0 28mm; background: #fff; }
-    .R .bars { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm 7mm; }
+    .R .bars { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3mm 7mm; }
     .R .bar { display: flex; align-items: center; justify-content: space-between; gap: 2mm; }
-    .R .bar .nm { font-size: 8.6pt; font-weight: 700; color: #333D4B; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .R .bar .nm { font-size: 8.2pt; font-weight: 700; color: #333D4B; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .R .bar .nm span { color: #8B95A1; font-weight: 600; margin-left: 1mm; }
-    .R .bar .cells { display: flex; gap: .9mm; flex: none; }
-    .R .bar .cells i { width: 5.2mm; height: 3.2mm; border-radius: .9mm; }
+    .R .bar .cells { display: flex; gap: .6mm; flex: none; }
+    .R .bar .cells i { width: 2.8mm; height: 3.2mm; border-radius: .9mm; }
     .R .chips span { display: inline-block; font-size: 8.4pt; font-weight: 700; border-radius: 10mm; padding: 1.4mm 3mm; margin: 0 1.5mm 1.8mm 0; }
     .R .note { font-size: 6.8pt; color: #B0B8C1; margin-top: 2.4mm; }
     .R .how { position: absolute; left: 28mm; right: 14mm; top: 101mm; }
@@ -480,7 +480,23 @@ def brochure_spread_html(products, title, show_price):
                               for n, v in badges if v)
         # 성분
         has_pct = any(isinstance(x.get("기준치 대비(%)"), (int, float)) for x in ings)
-        if ings and has_pct:
+        hid = [x for x in ings if x.get("구분") == "비표기"]
+        if hid:      # 비표기 성분을 켠 경우: 비표기 성분은 칩, 나머지는 막대 (자리가 모자라면 '외 N종')
+            chip = lambda t: f"<span style='background:{light};color:{c}'>{E(t)}</span>"
+            rest = [x for x in ings if x.get("구분") != "비표기"]
+            bars = [x for x in rest if isinstance(x.get("기준치 대비(%)"), (int, float))][:4]
+            txt = [_clean(f"{x.get('성분명')} {x['함량'] if x.get('함량') is not None else ''}{x.get('단위') or ''}".strip(), 30)
+                   for x in hid + [x for x in rest if x not in bars]]
+            more = len(txt) - 8
+            if len(txt) > 3:
+                funcs = funcs[:4]      # 아래 HOW TO TAKE 와 겹치지 않게
+            ing_html = "<div class='chips'>" + "".join(chip(t) for t in txt[:8]) + (chip(f"외 {more}종") if more > 0 else "") + "</div>"
+            if bars:
+                ing_html += "<div class='bars'>" + "".join(
+                    f"<div class='bar'><div class='nm'>{E(x.get('성분명'))}<span>{E(x.get('함량'))}{E(x.get('단위') or '')}</span></div>"
+                    f"<div class='cells'>{_segbar(x.get('기준치 대비(%)'), c, light)}</div></div>" for x in bars) + \
+                    "</div><div class='note'>칸 하나 = 1일 영양성분 기준치의 20% (5칸 = 100% 이상)</div>"
+        elif ings and has_pct:
             ing_html = "<div class='bars'>" + "".join(
                 f"<div class='bar'><div class='nm'>{E(x.get('성분명'))}<span>{E(x.get('함량'))}{E(x.get('단위') or '')}</span></div>"
                 f"<div class='cells'>{_segbar(x.get('기준치 대비(%)'), c, light)}</div></div>" for x in ings[:10]) + \
@@ -687,7 +703,11 @@ SPREAD_CSS = """
 def _card(p, n, show_price, img_mm, ib_h, spec=False, pills=3):
     r = p["row"]
     c, light, mid = acc(r.get("상품구분"))
-    ings = _lines(r.get("주요 성분"))[:pills]
+    ings = _lines(r.get("주요 성분"))
+    if (r.get("기타 함유 성분") or r.get("비표기 성분(엑셀)")) and len(ings) > pills:
+        ings = [_clean(x, 26) for x in ings[:pills]] + [f"외 {len(ings) - pills}종"]
+    else:
+        ings = ings[:pills]
     tag = f"<div class='tag' style='color:{c}'>{_price(r, show_price)}</div>" if show_price and r.get("판매가") else ""
     no = f"<span class='no' style='color:{c}'>{n:02d}</span>" if n else ""
     st = f"width:{img_mm}mm;height:{img_mm}mm"

@@ -67,6 +67,7 @@
   .tag.ing{background:#F0FAF6;color:#0A8A55}
   .tag.hit{background:#FFF4E5;color:#E07A00}
   .tag.off{background:#FFEEEE;color:var(--red)}
+  .tag.hid{background:#FFF4E6;color:#D9480F}
   .right{text-align:right;flex:none}
   .price{font-size:16px;font-weight:700}
   .pkg{font-size:13px;color:var(--t3);margin-top:2px}
@@ -267,6 +268,7 @@ let seg='전체', sellingOnly=false, photos=localStorage.getItem('photos')!=='0'
 let view=localStorage.getItem('view')||'card', sortKey=null, sortDir=1;
 let formats=new Set(JSON.parse(localStorage.getItem('formats')||'["excel"]'));
 let showPrice=localStorage.getItem('price')!=='0';
+let showHidden=false;   // 일부러 저장하지 않음: 켤 때마다 직접 켜야 함
 const FMT_NAME={excel:'엑셀',leaflet:'리플렛',brochure:'브로셔',catalog:'카탈로그'};
 const fmt=n=>n==null?'':Number(n).toLocaleString('ko-KR')+'원';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -313,7 +315,7 @@ function render(terms){
         <td>${CK}</td><td>${p.thumb?`<img class="mini" loading="lazy" src="${esc(p.thumb)}">`:'<div class="mini"></div>'}</td>
         <td class="nm">${hl(p.name,terms)}<small>${hl(p.name_eng,terms)}</small></td>
         <td>${hl(p.brand,terms)}</td><td>${esc(p.segment)}</td>
-        <td class="ings">${ings.map(i=>hl(i,terms)).join(', ')}</td>
+        <td class="ings">${showHidden&&(p.hidden||[]).length?`<span style="color:#D9480F">비표기 · ${p.hidden.slice(0,4).map(i=>hl(i,terms)).join(', ')}${p.hidden.length>4?` 외 ${p.hidden.length-4}종`:''}</span><br>`:''}${ings.map(i=>hl(i,terms)).join(', ')}</td>
         <td>${esc(p.package)}</td><td class="num">${fmt(p.price)}</td>
         <td>${p.selling?'<span class="tag ing">판매중</span>':'<span class="tag off">판매중지</span>'}</td></tr>`}).join('')+`</tbody></table>`+more;
     return;
@@ -330,6 +332,7 @@ function render(terms){
         <div class="tags">
           ${p.selling?'':'<span class="tag off">판매중지</span>'}
           ${p.categories?p.categories.split(',').slice(0,2).map(c=>`<span class="tag">${hl(c.trim(),terms)}</span>`).join(''):''}
+          ${showHidden?(p.hidden||[]).slice(0,6).map(i=>`<span class="tag hid">비표기 · ${hl(i,terms)}</span>`).join('')+((p.hidden||[]).length>6?`<span class="tag hid">외 ${p.hidden.length-6}종</span>`:''):''}
           ${ings.map(i=>`<span class="tag ${p._hits.length?'hit':'ing'}">${hl(i,terms)}</span>`).join('')}
         </div>
       </div>
@@ -504,8 +507,7 @@ async function accountModal(){
 $('#btnConfig').onclick=accountModal;
 
 // 비표기 성분
-let showHidden=false;   // 일부러 저장하지 않음: 켤 때마다 직접 켜야 함
-$('#tgHidden').onclick=()=>{showHidden=!showHidden;$('#tgHidden').classList.toggle('on',showHidden);$('#hidWarn').classList.toggle('show',showHidden);
+$('#tgHidden').onclick=()=>{showHidden=!showHidden;$('#tgHidden').classList.toggle('on',showHidden);$('#hidWarn').classList.toggle('show',showHidden);render();
   if(pvKind)showPreview(pvKind)};
 async function privModal(st){
   if(!st){try{st=await api('/api/private')}catch(e){toast(e.message);return}}

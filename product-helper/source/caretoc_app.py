@@ -354,6 +354,10 @@ class Store:
         out = [summarize(v["list"], v.get("detail")) for v in items]
         pm = priv.by_pid()
         for s in out:
+            e = self.items.get(s["id"])
+            if e:
+                s["hidden"] = [f"{x['성분명']} {x['함량'] if x['함량'] is not None else ''}{x['단위'] or ''}".strip()
+                               for x in build_rows(e, True, pm.get(s["id"]))[1] if x["구분"] == "비표기"]
             extra = pm.get(s["id"])
             if extra:
                 s["ingredient_keywords"] = s["ingredient_keywords"] + extra
@@ -373,11 +377,30 @@ def _norm(s):
     return re.sub(r"[^0-9a-z가-힣]", "", str(s or "").lower())
 
 
+# 엑셀의 영어 표기와 사이트의 한글 표기를 같은 성분으로 보기 위한 표
+ING_ALIAS = {
+    "calcium": "칼슘", "magnesium": "마그네슘", "zinc": "아연", "selenium": "셀레늄", "셀렌": "셀레늄", "copper": "구리",
+    "manganese": "망간", "망가니즈": "망간", "chromium": "크롬", "크로뮴": "크롬", "iodine": "요오드", "아이오딘": "요오드",
+    "iron": "철", "철분": "철", "potassium": "칼륨", "molybdenum": "몰리브덴", "몰리브데넘": "몰리브덴",
+    "folate": "엽산", "folicacid": "엽산", "biotin": "비오틴", "바이오틴": "비오틴",
+    "niacin": "나이아신", "비타민b3": "나이아신", "pantothenicacid": "판토텐산", "비타민b5": "판토텐산",
+    "lutein": "루테인", "비타민d3": "비타민d",
+    "alphalipoicacid": "알파리포산", "코큐텐": "코엔자임q10", "transresveratrol활성형": "활성형레스베라트롤",
+    "tocotrienol": "비타민e토코트리에놀", "ginkgobilobaextract": "은행나무잎추출물", "nacetylltyrosine": "n아세틸l티로신",
+    "curcumalongarootextract": "울금뿌리강황추출물", "betaine": "베타인", "turmeric": "강황", "bilberryextract": "빌베리추출물",
+    "rutin": "루틴", "blackpeperfruitextract": "흑후추열매추출물", "boron": "붕소", "media": "media배지", "hawthonberry": "산사나무추출물",
+}
+
+
 def _ing_key(s):
-    """'비타민C 1,000mg' → '비타민c' (숫자 앞 이름 부분)"""
+    """'비타민C 1,000mg' → '비타민c', 'B12 500mcg' → 'b12' (함량만 떼고 이름의 숫자는 유지)"""
     s = re.sub(r"^\s*(부원료|주원료|원료|기타)\s*[:：]\s*", "", str(s or ""))
-    m = re.match(r"\D*", s)
-    return _norm(m.group(0) if m else s)
+    name = re.sub(r"\s*\d[\d,.]*\s*(mg|mcg|μg|µg|ug|g|iu|cfu|ml|kcal|억|만|%).*$", "", s, flags=re.I | re.S)
+    name = re.sub(r"^\s*vit(amin)?[.\s]*", "비타민", name, flags=re.I)
+    k = _norm(name) or _norm(s) or s.strip()
+    if re.fullmatch(r"[acdek]\d?|b\d{1,2}", k):
+        k = "비타민" + k
+    return ING_ALIAS.get(k, k)
 
 
 def split_private(text):
@@ -385,7 +408,8 @@ def split_private(text):
     out = []
     for line in str(text or "").replace("\r", "").split("\n"):
         line = re.sub(r"^\s*(부원료|주원료|원료)\s*[:：]\s*", "", line.strip())
-        for part in re.split(r",\s*(?![^()]*\))", line):
+        # 1,000 같은 숫자 안 쉼표와 괄호 안 쉼표에서는 나누지 않음
+        for part in re.split(r"(?:(?<!\d),|,(?!\d{3}(?!\d)))(?![^()]*\))\s*", line):
             part = part.strip(" ,·-")
             if part and part not in out:
                 out.append(part)
@@ -535,10 +559,9 @@ def build_rows(entry, show_hidden=False, private=None):
     main = d.get("ingredient_main") or []
     vis_main = [i for i in main if str(i.get("is_ingredient_visible", 1)) != "0"]
     hidden_api = (d.get("ingredient_hidden") or []) + [i for i in main if i not in vis_main]
-    if show_hidden:
-        ings = main or d.get("ingredient_hidden") or d.get("extra_info") or []
-    else:
-        ings = vis_main or ([] if d.get("ingredient_hidden") else d.get("extra_info") or [])
+    base = vis_main or ([] if d.get("ingredient_hidden") else d.get("extra_info") or [])
+    # 비표기 성분을 켜면 문서에서 잘리지 않도록 맨 앞에 둠
+    ings = hidden_api + base if show_hidden else base
     brand = d.get("brand") or {}
     wh = d.get("warehouse") or {}
 
@@ -587,10 +610,10 @@ def build_rows(entry, show_hidden=False, private=None):
     if total_w is None and pd.get("total_servings_unit"):     # 일반식품은 총 내용량이 total_servings(+unit)
         total_w, total_unit = num(pd.get("total_servings")), pd.get("total_servings_unit")
     servings = None if pd.get("total_servings_unit") else pd.get("total_servings")
-    main_lines = [ingredient_line(i) for i in ings]
+    main_lines = [ingredient_line(i) for i in base]
     hidden_lines, priv_add = [], []
     if show_hidden:
-        hidden_lines = [ingredient_line(i) for i in hidden_api if i not in ings]
+        hidden_lines = [ingredient_line(i) for i in hidden_api]
         have = {_ing_key(x) for x in main_lines + hidden_lines}
         for it in private or []:
             k = _ing_key(it)
@@ -614,7 +637,7 @@ def build_rows(entry, show_hidden=False, private=None):
         "수수료(%)": li.get("commission"),
         "재고": li.get("stock_qty"),
         "바코드": d.get("barcode"),
-        "주요 성분": "\n".join(main_lines + priv_add),
+        "주요 성분": "\n".join(hidden_lines + priv_add + main_lines),
         "기타 함유 성분": "\n".join(hidden_lines),
         "비표기 성분(엑셀)": "\n".join(private or []) if show_hidden else "",
         "기능성": "\n".join(funcs),
@@ -656,9 +679,12 @@ def build_rows(entry, show_hidden=False, private=None):
             "기준치 대비(%)": num(i.get("ingredient_pct") if "ingredient_pct" in i else i.get("pct")),
             "기능성": " / ".join(x.get("description") for x in (i.get("functions") or []) if x.get("description")),
         })
-    for it in priv_add:
-        ing_rows.append({"제품ID": li.get("product_id"), "제품명": li.get("name"), "성분명": it, "식약처 성분명": None,
-                         "영문명": None, "함량": None, "단위": None, "기준치 대비(%)": None, "기능성": "(비표기 성분 엑셀)"})
+    if show_hidden:
+        for n, x in enumerate(ing_rows):
+            x["구분"] = "비표기" if n < len(hidden_api) else "표기"
+        ing_rows[len(hidden_api):len(hidden_api)] = [
+            {"제품ID": li.get("product_id"), "제품명": li.get("name"), "성분명": it, "식약처 성분명": None, "영문명": None,
+             "함량": None, "단위": None, "기준치 대비(%)": None, "기능성": None, "구분": "비표기"} for it in priv_add]
     return row, ing_rows, imgs, extra_imgs
 
 
