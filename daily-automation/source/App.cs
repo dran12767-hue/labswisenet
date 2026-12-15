@@ -27,6 +27,7 @@ namespace GoodBalanceDaily
         static int Main(string[] args)
         {
             if (args.Length >= 1 && args[0] == "--test") return TestRunner.Run(args);
+            if (args.Length >= 2 && args[0] == "--foodtrace-check") return FoodtraceCheck(args[1]);
 
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
@@ -50,6 +51,20 @@ namespace GoodBalanceDaily
                 };
                 Application.Run(new MainForm(args.Contains("--startup"), null));
             }
+            return 0;
+        }
+
+        // 점검용: Edge 연결 → 식약처 화면 확인까지만 (로그인·업로드 안 함). 결과는 파일로.
+        static int FoodtraceCheck(string outFile)
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var up = new FoodtraceUploader(null, null, null, s => sb.AppendLine("STEP " + s), (a, b, c) => false);
+                sb.AppendLine("RESULT " + up.CheckOnly());
+            }
+            catch (Exception ex) { sb.AppendLine("ERROR " + ex.Message); }
+            File.WriteAllText(outFile, sb.ToString(), new UTF8Encoding(true));
             return 0;
         }
     }
@@ -768,7 +783,8 @@ namespace GoodBalanceDaily
     {
         Settings settings;
         readonly bool startHidden, demo;
-        bool reallyClose, busy, trayTipShown;
+        bool reallyClose, busy, trayTipShown, uploading;
+        List<string> lastTraceFiles = new List<string>();
         DateTime lastReminder = DateTime.MinValue;
         string lastCashFile, lastTraceFolder;
 
@@ -839,6 +855,7 @@ namespace GoodBalanceDaily
                 var menu = new ContextMenuStrip { Font = Theme.F(10f, false) };
                 menu.Items.Add("열기", null, (s, e) => ShowWindow());
                 menu.Items.Add("지금 판매현황 확인", null, (s, e) => RunFromWatchFolders(false));
+                menu.Items.Add("식약처 올리기 (추적이력)", null, (s, e) => StartFoodtraceUpload(null));
                 menu.Items.Add("홈택스 열기 (현금영수증)", null, (s, e) => OpenHometax());
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("종료", null, (s, e) => ForceClose());
@@ -1030,7 +1047,7 @@ namespace GoodBalanceDaily
             for (int i = 0; i < 3; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
             cards.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var c1 = new ActionCard("홈택스 열기", "현금영수증 일괄발급", "₩", Theme.Blue, (s, e) => OpenHometax()) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, S(8), 0) };
-            var c2 = new ActionCard("추적이력 폴더", "식약처 업로드 파일", "식", Theme.Green, (s, e) => Ui.OpenFolder(lastTraceFolder ?? settings.OutputRoot)) { Dock = DockStyle.Fill, Margin = new Padding(S(4), 0, S(4), 0) };
+            var c2 = new ActionCard("식약처 올리기", "추적이력 자동 업로드", "식", Theme.Green, (s, e) => StartFoodtraceUpload(null)) { Dock = DockStyle.Fill, Margin = new Padding(S(4), 0, S(4), 0) };
             var c3 = new ActionCard("현금영수증 폴더", "홈택스 업로드 파일", "영", Theme.Orange, (s, e) => Ui.OpenFolder(lastCashFile ?? settings.OutputRoot)) { Dock = DockStyle.Fill, Margin = new Padding(S(8), 0, 0, 0) };
             cards.Controls.Add(c1, 0, 0); cards.Controls.Add(c2, 1, 0); cards.Controls.Add(c3, 2, 0);
 
@@ -1299,7 +1316,15 @@ namespace GoodBalanceDaily
             AddToggleRow(c3, ref y, "Windows 시작 시 자동 실행", startupToggle);
             c3.Height = y + S(16);
 
-            Theme.Stack(body, null, c1, Theme.Spacer(16), c2, Theme.Spacer(16), c3, Theme.Spacer(8));
+            var c4 = NewSection("식약처 자동 올리기", out y);
+            AddInputRow(c4, ref y, "식약처아이디", "식약처 아이디", "식품이력관리시스템 사용자ID", settings.FoodtraceId);
+            bool hasPw = !string.IsNullOrEmpty(Secret.Unprotect(settings.FoodtracePw));
+            AddInputRow(c4, ref y, "식약처비밀번호", "식약처 비밀번호", hasPw ? "저장되어 있어요 · 바꿀 때만 입력" : "이 PC에만 암호화해서 저장해요", "");
+            settingBoxes["식약처비밀번호"].Box.UseSystemPasswordChar = true;
+            AddInputRow(c4, ref y, "식약처주소", "식약처 사이트 주소", null, settings.FoodtraceUrl);
+            c4.Height = y + S(12);
+
+            Theme.Stack(body, null, c1, Theme.Spacer(16), c2, Theme.Spacer(16), c3, Theme.Spacer(16), c4, Theme.Spacer(8));
             Theme.Stack(page, body, header);
             return page;
         }
@@ -1416,6 +1441,15 @@ namespace GoodBalanceDaily
             settings.WaitSeconds = wait;
             settings.ReminderTime = remind;
             settings.DeleteOriginals = deleteToggle.Checked;
+            settings.FoodtraceId = settingBoxes["식약처아이디"].Box.Text.Trim();
+            string ftUrl = settingBoxes["식약처주소"].Box.Text.Trim();
+            settings.FoodtraceUrl = ftUrl.Length > 0 ? ftUrl : FoodtraceUploader.DefaultUrl;
+            string newPw = settingBoxes["식약처비밀번호"].Box.Text;
+            if (newPw.Length > 0)
+            {
+                settings.FoodtracePw = Secret.Protect(newPw);
+                settingBoxes["식약처비밀번호"].Box.Text = "";
+            }
             if (demo) return;
             settings.Save();
             SetStartup(startupToggle.Checked);
@@ -1608,7 +1642,7 @@ namespace GoodBalanceDaily
                     }
                     if (deleted.Count > 0) Log("  원본 " + deleted.Count + "개를 휴지통으로 옮겼어요.");
                 }
-                if (result.TraceFolder != null) { lastTraceFolder = result.TraceFolder; Log("  저장: " + result.TraceFolder); }
+                if (result.TraceFolder != null) { lastTraceFolder = result.TraceFolder; lastTraceFiles = result.TraceFiles.ToList(); Log("  저장: " + result.TraceFolder); }
                 if (result.CashFile != null) { lastCashFile = result.CashFile; Log("  저장: " + result.CashFile); }
                 if (result.NothingToDo) Log("  변환할 내용이 없었어요." + (result.Warnings.Count > 0 ? " 위 ⚠ 내용을 확인해 주세요." : ""));
                 LoadCustomers();
@@ -1661,6 +1695,88 @@ namespace GoodBalanceDaily
                 ShowToast("업로드 파일 경로를 복사했어요");
             }
             Ui.OpenUrl(settings.HometaxUrl);
+        }
+
+        // ── 식약처 자동 올리기: 로그인 → 출고관리 → 엑셀업로드 → 검증까지 자동, 전송은 확인 후
+        public void StartFoodtraceUpload(List<string> files)
+        {
+            if (demo) return;
+            ShowWindow();
+            if (uploading) { ShowToast("식약처에 올리는 중이에요. Edge 창을 확인해 주세요"); return; }
+            settings = Settings.Load();
+            string pw = Secret.Unprotect(settings.FoodtracePw);
+            if (string.IsNullOrEmpty(settings.FoodtraceId) || string.IsNullOrEmpty(pw))
+            {
+                ShowPage(3);
+                Ui.Alert(this, "식약처 아이디가 필요해요", "[설정] 아래쪽 '식약처 자동 올리기'에 아이디와 비밀번호를 넣고 [저장하기]를 눌러 주세요.");
+                return;
+            }
+            if (FoodtraceUploader.FindEdge() == null) { Ui.Alert(this, "Edge가 필요해요", "Microsoft Edge를 찾지 못했어요."); return; }
+            if (files == null || files.Count == 0)
+            {
+                var recent = lastTraceFiles.Where(File.Exists).ToList();
+                files = recent.Count > 0 && ConfirmRecent(recent) ? recent : PickTraceFiles();
+                if (files == null || files.Count == 0) return;
+            }
+
+            uploading = true;
+            ShowPage(0);
+            Log("식약처 올리기 시작: " + string.Join(", ", files.Select(Path.GetFileName)));
+            SetStatus("식약처에 올리는 중이에요", "Edge 창이 열려요. 다 끝날 때까지 닫지 말아 주세요", StatusKind.Busy);
+            var up = new FoodtraceUploader(settings.FoodtraceUrl, settings.FoodtraceId, pw,
+                msg => { try { BeginInvoke((Action)(() => SetStatus("식약처에 올리는 중이에요", msg, StatusKind.Busy))); } catch { } },
+                (name, rows, m) => (bool)Invoke((Func<bool>)(() => ConfirmSend(name, rows))));
+            var task = System.Threading.Tasks.Task.Factory.StartNew(() => up.Run(files), System.Threading.Tasks.TaskCreationOptions.LongRunning);
+            task.ContinueWith(t => BeginInvoke((Action)(() => FinishFoodtrace(t))));
+        }
+
+        bool ConfirmRecent(List<string> recent)
+        {
+            using (var a = new AlertForm("방금 만든 추적이력을 올릴까요?", string.Join("\n", recent.Select(Path.GetFileName)), "이 파일 올리기", "다른 파일 고르기"))
+                return a.ShowDialog(this) == DialogResult.OK;
+        }
+
+        List<string> PickTraceFiles()
+        {
+            using (var dlg = new OpenFileDialog { Filter = "추적이력 엑셀 (*.xlsx)|*.xlsx", Multiselect = true, Title = "식약처에 올릴 추적이력 파일을 골라 주세요" })
+            {
+                string dir = lastTraceFolder ?? settings.OutputRoot;
+                if (Directory.Exists(dir)) dlg.InitialDirectory = dir;
+                return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileNames.ToList() : null;
+            }
+        }
+
+        bool ConfirmSend(string fileName, int rows)
+        {
+            ShowWindow();
+            using (var a = new AlertForm("검증을 통과했어요. 전송할까요?",
+                fileName + "\n" + rows + "건을 식약처에 전송해요. 전송하면 출고 신고가 끝나요.\nEdge 창에서 올라간 내용을 먼저 확인할 수 있어요.",
+                "전송하기", "전송 안 함"))
+            {
+                a.TopMost = true;
+                return a.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
+        void FinishFoodtrace(System.Threading.Tasks.Task<List<FoodtraceFileResult>> t)
+        {
+            uploading = false;
+            if (t.IsFaulted)
+            {
+                var ex = t.Exception.GetBaseException();
+                Log("식약처 올리기 실패: " + ex.Message);
+                SetStatus("식약처에 올리지 못했어요", ex.Message.Split('\n')[0], StatusKind.Error);
+                Ui.Alert(this, "식약처에 올리지 못했어요", ex.Message);
+                return;
+            }
+            var res = t.Result;
+            foreach (var r in res) Log("  식약처 · " + Path.GetFileName(r.File) + ": " + (r.Message ?? "확인 필요").Replace("\n", " / "));
+            int sent = res.Count(r => r.Sent);
+            bool all = sent == res.Count;
+            SetStatus(all ? "식약처 전송을 마쳤어요 · " + DateTime.Now.ToString("HH:mm") : "식약처 올리기를 확인해 주세요",
+                sent + "/" + res.Count + "개 파일 전송", all ? StatusKind.Done : StatusKind.Warn);
+            Ui.Alert(this, all ? "식약처 전송을 마쳤어요" : "확인이 필요한 파일이 있어요",
+                string.Join("\n\n", res.Select(r => (r.Sent ? "✔ " : "• ") + Path.GetFileName(r.File) + "\n" + (r.Message ?? "확인 필요"))));
         }
 
         void CheckReminder()
@@ -1770,6 +1886,15 @@ namespace GoodBalanceDaily
             if (r.Lines.Count > 0) flow.Controls.Add(ListBlock(null, r.Lines, Theme.Grey50, Theme.Grey900, Theme.Grey800, inner));
             if (r.Warnings.Count > 0) flow.Controls.Add(ListBlock("확인이 필요해요", r.Warnings, Theme.OrangeLight, Theme.OrangeDark, Theme.Grey800, inner));
 
+            if (r.TraceFiles.Count > 0)
+            {
+                var h = Theme.Para("식약처에는 이렇게 올려요", 12f, true, Theme.Grey900, inner);
+                h.Margin = new Padding(0, Theme.S(6), 0, Theme.S(12));
+                flow.Controls.Add(h);
+                flow.Controls.Add(new StepRow("1", "아래 [식약처 올리기]를 누르면 Edge가 열리고 자동으로 로그인해요.", inner));
+                flow.Controls.Add(new StepRow("2", "출고관리 → 엑셀업로드 → 검증까지 프로그램이 해요. 창을 닫지 말아 주세요.", inner));
+                flow.Controls.Add(new StepRow("3", "검증을 통과하면 확인 창이 떠요. [전송하기]를 눌러야 신고돼요.", inner));
+            }
             if (r.CashFile != null)
             {
                 var h = Theme.Para("홈택스에는 이렇게 올려 주세요", 12f, true, Theme.Grey900, inner);
@@ -1787,9 +1912,20 @@ namespace GoodBalanceDaily
             bar.Paint += (s, e) => { using (var pen = new Pen(Theme.Grey100)) e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0); };
             var buttons = new FlowLayoutPanel { Location = new Point(S28, Theme.S(20)), AutoSize = true, WrapContents = false, BackColor = Color.White };
             TossButton primary = null;
-            if (r.CashFile != null) { primary = new TossButton("홈택스 열기", BtnKind.Primary, (s, e) => owner.OpenHometax()); buttons.Controls.Add(primary); }
+            if (r.TraceFiles.Count > 0)
+            {
+                var files = r.TraceFiles.ToList();
+                primary = new TossButton("식약처 올리기", BtnKind.Primary, (s, e) => { Close(); owner.BeginInvoke((Action)(() => owner.StartFoodtraceUpload(files))); });
+                buttons.Controls.Add(primary);
+            }
+            if (r.CashFile != null)
+            {
+                var hb = new TossButton("홈택스 열기", primary == null ? BtnKind.Primary : BtnKind.Secondary, (s, e) => owner.OpenHometax());
+                if (primary == null) primary = hb;
+                buttons.Controls.Add(hb);
+            }
             if (r.TraceFolder != null) buttons.Controls.Add(new TossButton("추적이력 폴더", BtnKind.Grey, (s, e) => Ui.OpenFolder(r.TraceFolder)));
-            if (r.CashFile != null) buttons.Controls.Add(new TossButton("현금영수증 폴더", BtnKind.Grey, (s, e) => Ui.OpenFolder(r.CashFile)));
+            if (r.CashFile != null && r.TraceFiles.Count == 0) buttons.Controls.Add(new TossButton("현금영수증 폴더", BtnKind.Grey, (s, e) => Ui.OpenFolder(r.CashFile)));
             var close = new TossButton("닫기", primary == null ? BtnKind.Primary : BtnKind.Grey, (s, e) => Close()) { DialogResult = DialogResult.Cancel };
             buttons.Controls.Add(close);
             bar.Controls.Add(buttons);

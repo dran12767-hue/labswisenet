@@ -65,6 +65,9 @@ namespace GoodBalanceDaily
         public int WaitSeconds;
         public string ReminderTime;
         public bool AutoWatch;
+        public string FoodtraceUrl;
+        public string FoodtraceId;
+        public string FoodtracePw;   // Secret.Protect로 암호화된 값
 
         public static Settings Defaults()
         {
@@ -83,6 +86,9 @@ namespace GoodBalanceDaily
             s.WaitSeconds = 20;
             s.ReminderTime = "09:30";
             s.AutoWatch = true;
+            s.FoodtraceUrl = "https://app.tfood.go.kr/tfapp/ftmsApp/index.html";
+            s.FoodtraceId = "";
+            s.FoodtracePw = "";
             return s;
         }
 
@@ -115,6 +121,9 @@ namespace GoodBalanceDaily
                     case "감지후대기초": if (int.TryParse(val, out n) && n >= 3) s.WaitSeconds = n; break;
                     case "평일알림시각": s.ReminderTime = val; break;
                     case "자동감시": s.AutoWatch = val == "1" || val.ToLowerInvariant() == "true"; break;
+                    case "식약처주소": if (val.Length > 0) s.FoodtraceUrl = val; break;
+                    case "식약처아이디": s.FoodtraceId = val; break;
+                    case "식약처비밀번호": s.FoodtracePw = val; break;
                 }
             }
             return s;
@@ -136,6 +145,10 @@ namespace GoodBalanceDaily
             sb.AppendLine("감지후대기초=" + WaitSeconds);
             sb.AppendLine("평일알림시각=" + ReminderTime);
             sb.AppendLine("자동감시=" + (AutoWatch ? "1" : "0"));
+            sb.AppendLine("식약처주소=" + FoodtraceUrl);
+            sb.AppendLine("식약처아이디=" + FoodtraceId);
+            sb.AppendLine("# 식약처 비밀번호는 이 PC의 Windows 계정으로 암호화되어 있어요");
+            sb.AppendLine("식약처비밀번호=" + FoodtracePw);
             File.WriteAllText(AppPaths.SettingsFile, sb.ToString(), new UTF8Encoding(true));
         }
 
