@@ -1,0 +1,1205 @@
+# -*- coding: utf-8 -*-
+"""
+케어톡 제품 정리 도우미
+- config.ini 의 아이디/비밀번호로 케어톡 어드민 API에 로그인
+- 전체 제품 + 상세정보(성분 포함)를 불러와 로컬에 저장(캐시)
+- 브라우저 화면에서 제품명/브랜드/성분으로 검색, 원하는 제품만 선택
+- 선택한 제품을 엑셀(사진 포함)로 내보내고, 사진을 제품별 폴더에 저장
+표준 라이브러리 + openpyxl + Pillow 만 사용합니다.
+"""
+import configparser
+import io
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+FROZEN = getattr(sys, "frozen", False)
+# BASE_DIR: 설정/데이터/내보내기가 저장되는 곳 (exe 옆), RES_DIR: 화면·아이콘 파일이 있는 곳
+BASE_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+RES_DIR = getattr(sys, "_MEIPASS", BASE_DIR)
+CONFIG_PATH = os.path.join(BASE_DIR, "config.ini")
+DATA_DIR = os.path.join(BASE_DIR, "data")
+CACHE_PATH = os.path.join(DATA_DIR, "products_cache.json")
+OUTPUT_DIR = os.path.join(BASE_DIR, "내보내기")
+UI_PATH = os.path.join(RES_DIR, "ui.html")
+ICON_PNG = os.path.join(RES_DIR, "assets", "icon.png")
+ICON_ICO = os.path.join(RES_DIR, "assets", "icon.ico")
+LOG_PATH = os.path.join(DATA_DIR, "app.log")
+APP_TITLE = "제품 정리 도우미"
+
+DEFAULT_CONFIG = """; 케어톡 어드민 로그인 정보
+; 아래 = 뒤에 아이디와 비밀번호를 직접 입력하고 저장하세요. (따옴표 없이)
+; 이 파일은 다른 사람에게 보내거나 공유하지 마세요.
+
+[login]
+id =
+password =
+
+[server]
+; 어드민 서버 주소 (담당자에게 받은 주소. 프로그램의 [로그인 설정]에서도 입력할 수 있어요)
+api_url =
+
+[options]
+; 프로그램 내부 주소의 포트 번호 (보통 바꿀 필요 없음)
+port = 8765
+; 상세정보를 동시에 몇 개씩 가져올지 (너무 크게 하지 마세요)
+workers = 6
+"""
+if not os.path.exists(CONFIG_PATH):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as _f:
+        _f.write(DEFAULT_CONFIG)
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ProductHelper/1.0"
+
+SEGMENT_KO = {
+    "health_supplement": "건강기능식품",
+    "general": "일반식품",
+    "overseas": "해외구매대행",
+    "cosmetics": "화장품",
+    "consumables": "소모품",
+    "etc": "기타상품",
+    "bundle": "묶음상품",
+    None: "미지정",
+    "": "미지정",
+}
+STATUS_KO = {"completed": "상세등록완료", "ready": "임시저장", "default": "기본값"}
+TIMING_KO = {"after_meal": "식후", "before_meal": "식전", "with_meal": "식사 중", "anytime": "상관없음"}
+
+os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def log(*a):
+    msg = time.strftime("[%Y-%m-%d %H:%M:%S] ") + " ".join(str(x) for x in a)
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except Exception:
+        pass
+    try:
+        print(msg)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- 설정
+def read_api_url():
+    cp = configparser.RawConfigParser()
+    cp.read(CONFIG_PATH, encoding="utf-8-sig")
+    return cp.get("server", "api_url", fallback="").strip().rstrip("/")
+
+
+def write_login(uid, pw, api_url=None):
+    """config.ini 의 로그인 정보만 바꿔서 저장 (나머지 설정은 유지)"""
+    _, _, port, workers = read_config()
+    api_url = (api_url or read_api_url()).strip().rstrip("/")
+    text = DEFAULT_CONFIG.replace("id =\n", f"id = {uid}\n", 1).replace("password =\n", f"password = {pw}\n", 1)
+    text = text.replace("api_url =\n", f"api_url = {api_url}\n", 1)
+    text = text.replace("port = 8765", f"port = {port}").replace("workers = 6", f"workers = {workers}")
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def read_config():
+    cp = configparser.RawConfigParser()
+    cp.read(CONFIG_PATH, encoding="utf-8-sig")
+    uid = cp.get("login", "id", fallback="").strip()
+    pw = cp.get("login", "password", fallback="").strip()
+    port = cp.getint("options", "port", fallback=8765)
+    workers = max(1, min(12, cp.getint("options", "workers", fallback=6)))
+    return uid, pw, port, workers
+
+
+# ---------------------------------------------------------------- API
+class ApiError(Exception):
+    pass
+
+
+class Client:
+    def __init__(self):
+        self.token = None
+        self.lock = threading.Lock()
+        self.base = None          # 로그인 확인 중에만 임시로 쓰는 주소
+
+    def _req(self, method, path, body=None, auth=True):
+        base = self.base or read_api_url()
+        if not base:
+            raise ApiError("오른쪽 위 [로그인 설정]에서 서버 주소를 입력해주세요.")
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(base + path, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("User-Agent", UA)
+        if auth and self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                return json.loads(e.read().decode("utf-8"))
+            except Exception:
+                raise ApiError(f"서버 오류 ({e.code})")
+        except urllib.error.URLError as e:
+            raise ApiError(f"인터넷 연결을 확인해주세요 ({e.reason})")
+
+    def login(self, uid=None, pw=None):
+        if uid is None:
+            uid, pw, _, _ = read_config()
+        if not uid or not pw:
+            raise ApiError("오른쪽 위 [로그인 설정]에서 아이디와 비밀번호를 입력해주세요.")
+        res = self._req("POST", "/auth/login", {"id": uid, "password": pw}, auth=False)
+        if res.get("Code") != 200:
+            raise ApiError("로그인 실패: " + str(res.get("Message") or "아이디/비밀번호를 확인해주세요."))
+        data = res.get("Data") or {}
+        tok = data.get("token")
+        if not tok:
+            raise ApiError("로그인 응답에 토큰이 없습니다.")
+        self.token = tok
+        log("로그인 성공")
+
+    def get(self, path):
+        with self.lock:
+            if not self.token:
+                self.login()
+        res = self._req("GET", path)
+        if res.get("Code") == 401:
+            with self.lock:
+                self.login()
+            res = self._req("GET", path)
+        if res.get("Code") != 200:
+            raise ApiError(str(res.get("Message") or f"요청 실패 ({res.get('Code')})"))
+        return res.get("Data")
+
+
+client = Client()
+
+
+# ---------------------------------------------------------------- 데이터
+def num(v):
+    if v is None or v == "":
+        return None
+    try:
+        f = float(v)
+        return int(f) if f == int(f) else round(f, 3)
+    except Exception:
+        return v
+
+
+def ingredient_line(ing):
+    name = (ing.get("display_name") or ing.get("mfds_name") or ing.get("nutrient_name")
+            or ing.get("ingredient_name") or ing.get("label") or "")
+    amt = num(ing.get("amount"))
+    unit = ing.get("nutrient_detail_unit") or ing.get("unit") or ing.get("nutrient_detail_sub_unit") or ""
+    s = name
+    if amt is not None:
+        s += f" {amt}{unit}"
+    return s.strip()
+
+
+def section(d):
+    """제품 종류별 상세 섹션 (건기식: product_detail / 일반식품: product_general / 구매대행: product_overseas)"""
+    return d.get("product_detail") or d.get("product_general") or d.get("product_overseas") or {}
+
+
+def all_ingredients(d):
+    """주요 성분 목록. 건기식은 ingredient_main, 그 외는 ingredient_hidden / extra_info 사용"""
+    main = d.get("ingredient_main") or []
+    if main:
+        return main
+    hidden = d.get("ingredient_hidden") or []
+    if hidden:
+        return hidden
+    return d.get("extra_info") or []
+
+
+def image_urls(d, list_item=None):
+    imgs = [t.get("url") for t in sorted(d.get("thumbnail_images") or [], key=lambda x: x.get("sort_order") or 0) if t.get("url")]
+    thumb = (list_item or {}).get("thumbnail_url")
+    if thumb and thumb not in imgs:
+        imgs.insert(0, thumb)
+    return imgs
+
+
+def summarize(list_item, detail):
+    """화면/검색용 요약"""
+    d = detail or {}
+    ings = all_ingredients(d)
+    pd = section(d)
+    ing_names = []
+    pool = (d.get("ingredient_main") or []) + (d.get("ingredient_hidden") or []) + \
+           (d.get("extra_info") or []) + (d.get("survey_nutrients") or [])
+    for ing in pool:
+        for k in ("display_name", "mfds_name", "nutrient_name", "nutrient_detail_main_name",
+                  "nutrient_detail_main_name_eng", "nutrient_detail_sub_name", "ingredient_name",
+                  "sub_name", "label", "name", "name_eng"):
+            v = ing.get(k)
+            if v and v not in ing_names:
+                ing_names.append(v)
+    imgs = image_urls(d, list_item)
+    thumb = list_item.get("thumbnail_url") or (imgs[0] if imgs else None)
+    seg = list_item.get("segment")
+    return {
+        "id": list_item.get("product_id"),
+        "name": list_item.get("name") or "",
+        "name_eng": list_item.get("name_eng") or "",
+        "brand": list_item.get("brand_name") or "",
+        "brand_eng": list_item.get("brand_name_eng") or "",
+        "segment": SEGMENT_KO.get(seg, seg or "미지정"),
+        "status": STATUS_KO.get(list_item.get("status"), list_item.get("status") or ""),
+        "selling": bool(list_item.get("is_display")),
+        "overseas": bool(list_item.get("is_overseas_agency")),
+        "categories": list_item.get("categories") or "",
+        "package": list_item.get("product_package") or "",
+        "price": list_item.get("base_price"),
+        "thumb": thumb,
+        "image_count": len(imgs) + (1 if d.get("detail_img_url") else 0),
+        "ingredients": [ingredient_line(i) for i in ings],
+        "ingredient_keywords": ing_names,
+        "other_ingredients": pd.get("other_ingredients") or pd.get("ingredients") or "",
+        "has_detail": detail is not None,
+    }
+
+
+class Store:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = {}      # id -> {"list": .., "detail": ..}
+        self.updated = None
+        self.loading = False
+        self.progress = (0, 0)
+        self.error = None
+        self.load_cache()
+
+    def load_cache(self):
+        if os.path.exists(CACHE_PATH):
+            try:
+                with open(CACHE_PATH, encoding="utf-8") as f:
+                    c = json.load(f)
+                self.items = {int(k): v for k, v in c.get("items", {}).items()}
+                self.updated = c.get("updated")
+                log(f"저장된 데이터 불러옴: {len(self.items)}개")
+            except Exception as e:
+                log("캐시 읽기 실패", e)
+
+    def save_cache(self):
+        tmp = CACHE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"updated": self.updated, "items": self.items}, f, ensure_ascii=False)
+        os.replace(tmp, CACHE_PATH)
+
+    def refresh_async(self):
+        with self.lock:
+            if self.loading:
+                return False
+            self.loading = True
+            self.error = None
+            self.progress = (0, 0)
+        threading.Thread(target=self._refresh, daemon=True).start()
+        return True
+
+    def _refresh(self):
+        try:
+            _, _, _, workers = read_config()
+            lst = client.get("/product") or []
+            total = len(lst)
+            self.progress = (0, total)
+            new_items = {}
+            done = [0]
+
+            def fetch(item):
+                pid = item.get("product_id")
+                detail = None
+                for attempt in range(3):
+                    try:
+                        detail = client.get(f"/product/{pid}")
+                        break
+                    except ApiError as e:
+                        if attempt == 2:
+                            log(f"상세 실패 {pid}: {e}")
+                        time.sleep(0.6)
+                with self.lock:
+                    new_items[pid] = {"list": item, "detail": detail}
+                    done[0] += 1
+                    self.progress = (done[0], total)
+
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                list(ex.map(fetch, lst))
+            with self.lock:
+                self.items = new_items
+                self.updated = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self.save_cache()
+            log(f"새로고침 완료: {total}개")
+        except Exception as e:
+            self.error = str(e)
+            log("새로고침 실패", e, traceback.format_exc())
+        finally:
+            self.loading = False
+
+    def summaries(self):
+        with self.lock:
+            items = list(self.items.values())
+        out = [summarize(v["list"], v.get("detail")) for v in items]
+        pm = priv.by_pid()
+        for s in out:
+            extra = pm.get(s["id"])
+            if extra:
+                s["ingredient_keywords"] = s["ingredient_keywords"] + extra
+                s["has_private"] = True
+        out.sort(key=lambda x: x["id"] or 0)
+        return out
+
+
+store = Store()
+
+
+# ---------------------------------------------------------------- 비표기 성분 (사용자 엑셀)
+PRIV_PATH = os.path.join(DATA_DIR, "private_ingredients.json")
+
+
+def _norm(s):
+    return re.sub(r"[^0-9a-z가-힣]", "", str(s or "").lower())
+
+
+def _ing_key(s):
+    """'비타민C 1,000mg' → '비타민c' (숫자 앞 이름 부분)"""
+    s = re.sub(r"^\s*(부원료|주원료|원료|기타)\s*[:：]\s*", "", str(s or ""))
+    m = re.match(r"\D*", s)
+    return _norm(m.group(0) if m else s)
+
+
+def split_private(text):
+    """엑셀 성분 칸을 항목 단위로 나눔 (괄호 안 쉼표는 유지)"""
+    out = []
+    for line in str(text or "").replace("\r", "").split("\n"):
+        line = re.sub(r"^\s*(부원료|주원료|원료)\s*[:：]\s*", "", line.strip())
+        for part in re.split(r",\s*(?![^()]*\))", line):
+            part = part.strip(" ,·-")
+            if part and part not in out:
+                out.append(part)
+    return out
+
+
+class PrivateStore:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = {"source": None, "imported": None, "rows": []}
+        if os.path.exists(PRIV_PATH):
+            try:
+                with open(PRIV_PATH, encoding="utf-8") as f:
+                    self.data = json.load(f)
+            except Exception as e:
+                log("비표기 성분 파일 읽기 실패", e)
+
+    def save(self):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = PRIV_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False)
+        os.replace(tmp, PRIV_PATH)
+
+    def by_pid(self):
+        m = {}
+        for r in self.data.get("rows") or []:
+            if r.get("pid"):
+                for it in split_private(r.get("text")):
+                    m.setdefault(int(r["pid"]), [])
+                    if it not in m[int(r["pid"])]:
+                        m[int(r["pid"])].append(it)
+        return m
+
+    @staticmethod
+    def _candidates(brand, name, pkg, prods):
+        import difflib
+        nb, nn, npk = _norm(brand), _norm(name), _norm(pkg)
+        nn_core = _norm(re.sub(r"\(.*?\)|x\s*\d+\s*ea", "", str(name or ""), flags=re.I))
+        out = []
+        for pid, pn, pb, pp in prods:
+            np_, npb = _norm(pn), _norm(pb)
+            if np_ in (nn, nb + nn) or (npb and np_.replace(npb, "") == nn.replace(nb, "")):
+                s = 2.0
+            else:
+                R = lambda a, b: difflib.SequenceMatcher(None, a, b).ratio()
+                s = max(R(nn, np_), R(nb + nn, np_), R(nn_core, _norm(re.sub(r"\(.*?\)", "", pn or ""))),
+                        R(nn.replace(nb, ""), np_.replace(npb, "")) if nb and npb else 0)
+            if npk and _norm(pp) == npk:
+                s += 0.2
+            if nb and npb and (nb in npb or npb in nb):
+                s += 0.1
+            out.append((round(s, 3), pid, pn))
+        out.sort(reverse=True)
+        return out[:6]
+
+    def import_xlsx(self, filename, raw):
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        rows = []
+        for ws in wb.worksheets:
+            it = ws.iter_rows(values_only=True)
+            head = None
+            for vals in it:
+                cells = [str(v).strip() if v is not None else "" for v in vals]
+                if head is None:
+                    if any(c in ("제품명", "상품명") for c in cells) and any("성분" in c for c in cells):
+                        head = cells
+                    continue
+                def col(*names):
+                    for n in names:
+                        for i, h in enumerate(head):
+                            if h == n or (n == "성분" and "성분" in h):
+                                return cells[i] if i < len(cells) else ""
+                    return ""
+                name, text = col("제품명", "상품명"), col("성분")
+                if name and text:
+                    rows.append({"row": len(rows) + 1, "sheet": ws.title, "brand": col("브랜드"),
+                                 "name": name, "pkg": col("용량", "구성"), "text": text})
+        if not rows:
+            raise ApiError("엑셀에서 '제품명'과 '성분' 열을 찾지 못했어요.")
+        with store.lock:
+            prods = [(pid, v["list"].get("name") or "", v["list"].get("brand_name") or "",
+                      v["list"].get("product_package") or "") for pid, v in store.items.items()]
+        for r in rows:
+            c = self._candidates(r["brand"], r["name"], r["pkg"], prods)
+            r["cands"] = [{"id": pid, "name": pn, "score": s} for s, pid, pn in c]
+            top, second = (c[0][0] if c else 0), (c[1][0] if len(c) > 1 else 0)
+            sure = top >= 2.0 and second < 2.0 or (top >= 0.92 and top - second >= 0.06)
+            r["pid"] = c[0][1] if c and sure else None
+            r["auto"] = bool(r["pid"])
+            r["checked"] = bool(r["pid"])
+        with self.lock:
+            self.data = {"source": filename, "imported": datetime.now().strftime("%Y-%m-%d %H:%M"), "rows": rows}
+            self.save()
+        log(f"비표기 성분 엑셀 불러옴: {len(rows)}줄, 자동 연결 {sum(1 for r in rows if r['pid'])}개")
+
+    def link(self, links):
+        with self.lock:
+            for r in self.data.get("rows") or []:
+                k = str(r["row"])
+                if k in links:
+                    v = links[k]
+                    r["pid"] = int(v) if v else None
+                    r["checked"] = True
+            self.save()
+
+    def clear(self):
+        with self.lock:
+            self.data = {"source": None, "imported": None, "rows": []}
+            self.save()
+
+    def state(self):
+        rows = self.data.get("rows") or []
+        return {"source": self.data.get("source"), "imported": self.data.get("imported"),
+                "total": len(rows), "linked": sum(1 for r in rows if r.get("pid")),
+                "pending": [{k: r.get(k) for k in ("row", "brand", "name", "pkg", "text", "cands", "pid", "checked")}
+                            for r in rows if not r.get("auto")]}
+
+
+priv = PrivateStore()
+
+
+# ---------------------------------------------------------------- 내보내기
+def safe_name(s, maxlen=60):
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(s or "")).strip()
+    s = re.sub(r"\s+", " ", s)
+    return s[:maxlen].rstrip(" .") or "제품"
+
+
+def download(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def ext_of(url, default=".jpg"):
+    e = os.path.splitext(urlparse(url).path)[1].lower()
+    return e if e in (".jpg", ".jpeg", ".png", ".gif", ".webp") else default
+
+
+def build_rows(entry, show_hidden=False, private=None):
+    """show_hidden=False: 표기용 성분만 (숨김 성분·비표기 성분 제외)"""
+    li, d = entry["list"], entry.get("detail") or {}
+    pd = section(d)
+    main = d.get("ingredient_main") or []
+    vis_main = [i for i in main if str(i.get("is_ingredient_visible", 1)) != "0"]
+    hidden_api = (d.get("ingredient_hidden") or []) + [i for i in main if i not in vis_main]
+    if show_hidden:
+        ings = main or d.get("ingredient_hidden") or d.get("extra_info") or []
+    else:
+        ings = vis_main or ([] if d.get("ingredient_hidden") else d.get("extra_info") or [])
+    brand = d.get("brand") or {}
+    wh = d.get("warehouse") or {}
+
+    funcs, cautions = [], []
+    if pd.get("caution_info"):
+        cautions.append(pd.get("caution_info"))
+    for ing in ings:
+        nm = ing.get("display_name") or ing.get("nutrient_name") or ""
+        f = [x.get("description") for x in sorted(ing.get("functions") or [], key=lambda x: x.get("sort_order") or 0) if x.get("description")]
+        if f:
+            funcs.append(f"[{nm}] " + " / ".join(f))
+        for c in sorted(ing.get("cautions") or [], key=lambda x: x.get("sort_order") or 0):
+            t = c.get("description")
+            if t and t not in cautions:
+                cautions.append(t)
+
+    take = []
+    if d.get("guide_per_day"):
+        take.append(f"1일 {d.get('guide_per_day')}회")
+    if d.get("guide_per_once"):
+        take.append(f"1회 {d.get('guide_per_once')}{d.get('guide_unit') or ''}")
+    if pd.get("take_timing"):
+        t = TIMING_KO.get(pd.get("take_timing"), pd.get("take_timing"))
+        if pd.get("take_timing_min"):
+            t += f" {pd.get('take_timing_min')}분"
+        take.append(t)
+    when = [w for w, k in (("아침", "take_morning"), ("점심", "take_afternoon"), ("저녁", "take_evening")) if pd.get(k)]
+    if when:
+        take.append("(" + ", ".join(when) + ")")
+    if d.get("guide"):
+        take.append(str(d.get("guide")))
+
+    nutri = []
+    for label, k, u in (("열량", "kcal", "kcal"), ("탄수화물", "carbohydrate", "g"), ("당류", "sugar", "g"),
+                        ("단백질", "protein", "g"), ("지방", "fat", "g"), ("포화지방", "saturated_fat", "g"),
+                        ("트랜스지방", "trans_fat", "g"), ("콜레스테롤", "cholesterol", "mg"), ("나트륨", "sodium", "mg")):
+        v = num(pd.get(k))
+        if v is not None:
+            nutri.append(f"{label} {v}{u}")
+
+    imgs = image_urls(d, li)
+    extra_imgs = [u for u in (d.get("detail_img_url"), pd.get("nutrition_function_image"), d.get("pill_image_url")) if u]
+    seg = li.get("segment")
+    total_w = num(pd.get("total_weight"))
+    total_unit = pd.get("total_weight_unit") or ""
+    if total_w is None and pd.get("total_servings_unit"):     # 일반식품은 총 내용량이 total_servings(+unit)
+        total_w, total_unit = num(pd.get("total_servings")), pd.get("total_servings_unit")
+    servings = None if pd.get("total_servings_unit") else pd.get("total_servings")
+    main_lines = [ingredient_line(i) for i in ings]
+    hidden_lines, priv_add = [], []
+    if show_hidden:
+        hidden_lines = [ingredient_line(i) for i in hidden_api if i not in ings]
+        have = {_ing_key(x) for x in main_lines + hidden_lines}
+        for it in private or []:
+            k = _ing_key(it)
+            if k and k not in have:
+                have.add(k)
+                priv_add.append(it)
+    row = {
+        "제품ID": li.get("product_id"),
+        "제품명": li.get("name"),
+        "영문 제품명": li.get("name_eng"),
+        "브랜드": brand.get("brand_name") or li.get("brand_name"),
+        "브랜드(영문)": brand.get("brand_name_eng") or li.get("brand_name_eng"),
+        "상품구분": SEGMENT_KO.get(seg, seg or "미지정"),
+        "판매상태": "판매중" if li.get("is_display") else "판매중지",
+        "저장상태": STATUS_KO.get(li.get("status"), li.get("status")),
+        "카테고리": li.get("categories"),
+        "구성": li.get("product_package"),
+        "구성(영문)": li.get("product_package_eng"),
+        "판매가": li.get("base_price"),
+        "적립금(%)": li.get("point"),
+        "수수료(%)": li.get("commission"),
+        "재고": li.get("stock_qty"),
+        "바코드": d.get("barcode"),
+        "주요 성분": "\n".join(main_lines + priv_add),
+        "기타 함유 성분": "\n".join(hidden_lines),
+        "비표기 성분(엑셀)": "\n".join(private or []) if show_hidden else "",
+        "기능성": "\n".join(funcs),
+        "주의사항": "\n".join(cautions),
+        "섭취방법": ", ".join(take).replace(", (", " ("),
+        "식품유형": pd.get("food_type"),
+        "원재료": pd.get("other_ingredients") or pd.get("ingredients"),
+        "영양정보(1회분)": ", ".join(nutri),
+        "총 내용량": f"{total_w}{total_unit}" if total_w is not None else None,
+        "총 회분": servings,
+        "보관방법": pd.get("storage_method"),
+        "알레르기": pd.get("allergy_info"),
+        "제조시설 안내": pd.get("facility_info"),
+        "제조사": pd.get("manufacturer"),
+        "제조사 주소": pd.get("manufacturer_addr"),
+        "유통사": pd.get("distributor"),
+        "유통사 주소": pd.get("distributor_addr"),
+        "고객센터": pd.get("customer_service"),
+        "이력추적번호": pd.get("food_trace_number"),
+        "포장재질": pd.get("packaging_material"),
+        "창고": wh.get("warehouse_name"),
+        "해외 판매가($)": num(d.get("overseas_price")),
+        "구매대행 안내": pd.get("overseas_purchase_guide"),
+        "상품 설명": d.get("description"),
+        "대표이미지 URL": imgs[0] if imgs else None,
+        "추가이미지 URL": "\n".join(imgs[1:]),
+        "상세이미지 URL": "\n".join(extra_imgs),
+    }
+    ing_rows = []
+    for i in ings:
+        ing_rows.append({
+            "제품ID": li.get("product_id"),
+            "제품명": li.get("name"),
+            "성분명": i.get("display_name") or i.get("mfds_name") or i.get("nutrient_name") or i.get("ingredient_name") or i.get("label"),
+            "식약처 성분명": i.get("mfds_name"),
+            "영문명": i.get("nutrient_detail_main_name_eng"),
+            "함량": num(i.get("amount")),
+            "단위": i.get("nutrient_detail_unit") or i.get("unit"),
+            "기준치 대비(%)": num(i.get("ingredient_pct") if "ingredient_pct" in i else i.get("pct")),
+            "기능성": " / ".join(x.get("description") for x in (i.get("functions") or []) if x.get("description")),
+        })
+    for it in priv_add:
+        ing_rows.append({"제품ID": li.get("product_id"), "제품명": li.get("name"), "성분명": it, "식약처 성분명": None,
+                         "영문명": None, "함량": None, "단위": None, "기준치 대비(%)": None, "기능성": "(비표기 성분 엑셀)"})
+    return row, ing_rows, imgs, extra_imgs
+
+
+def export(ids, with_photos=True, formats=("excel",), title="제품 안내", show_price=True, show_hidden=False):
+    import shutil
+    import docs_export
+    formats = [f for f in formats if f in ("excel", "leaflet", "brochure", "catalog")] or ["excel"]
+    title = (title or "").strip() or "제품 안내"
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+    from openpyxl.utils import get_column_letter
+    from PIL import Image
+
+    with store.lock:
+        entries = [store.items[i] for i in ids if i in store.items]
+    if not entries:
+        raise ApiError("선택한 제품이 없습니다.")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = os.path.join(OUTPUT_DIR, f"제품정리_{stamp}")
+    photo_dir = os.path.join(out_dir, "사진")
+    os.makedirs(out_dir, exist_ok=True)
+
+    pmap = priv.by_pid() if show_hidden else {}
+    rows, ing_rows, img_jobs, per_ings = [], [], [], {}
+    for e in entries:
+        r, ir, imgs, extra_imgs = build_rows(e, show_hidden, pmap.get(e["list"].get("product_id")))
+        if not show_hidden:
+            r.pop("기타 함유 성분", None)
+            r.pop("비표기 성분(엑셀)", None)
+        rows.append(r)
+        ing_rows.extend(ir)
+        per_ings[r["제품ID"]] = ir
+        if with_photos:
+            folder = os.path.join(photo_dir, safe_name(f"{r['제품ID']}_{r['제품명']}"))
+            for n, u in enumerate(imgs, 1):
+                img_jobs.append((u, os.path.join(folder, f"{n:02d}_{'대표' if n == 1 else '추가'}{ext_of(u)}")))
+            for n, u in enumerate(extra_imgs, 1):
+                img_jobs.append((u, os.path.join(folder, f"상세{n:02d}{ext_of(u)}")))
+
+    # 사진 내려받기 + 엑셀 썸네일용 데이터
+    thumbs = {}
+    lock = threading.Lock()
+
+    def get_thumb(r):
+        u = r["대표이미지 URL"]
+        if not u:
+            return
+        try:
+            raw = download(u)
+            with lock:
+                thumbs[r["제품ID"]] = raw
+        except Exception as ex:
+            log("썸네일 실패", u, ex)
+
+    def save_img(job):
+        u, path = job
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(download(u, timeout=60))
+        except Exception as ex:
+            log("사진 저장 실패", u, ex)
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(get_thumb, rows))
+        if with_photos:
+            list(ex.map(save_img, img_jobs))
+
+    files = []
+    base_name = stamp
+
+    # 리플렛 / 브로셔 / 카탈로그 (PDF)
+    doc_kinds = [k for k in ("leaflet", "brochure", "catalog") if k in formats]
+    if doc_kinds:
+        img_dir = os.path.join(out_dir, "_doc_images")
+        os.makedirs(img_dir, exist_ok=True)
+        doc_products = []
+        for r in rows:
+            rel = None
+            raw = thumbs.get(r["제품ID"])
+            if raw:
+                try:
+                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                    im.thumbnail((900, 900))
+                    fn = f"{r['제품ID']}.jpg"
+                    im.save(os.path.join(img_dir, fn), "JPEG", quality=88)
+                    rel = "_doc_images/" + fn
+                except Exception as ex:
+                    log("문서 이미지 실패", r["제품ID"], ex)
+            doc_products.append({"row": r, "img": rel, "ings": per_ings.get(r["제품ID"])})
+        all_pdf = True
+        for k in doc_kinds:
+            path, is_pdf = docs_export.make_doc(k, doc_products, out_dir, base_name, title, show_price)
+            files.append(path)
+            all_pdf = all_pdf and is_pdf
+            if is_pdf:
+                try:
+                    os.remove(os.path.splitext(path)[0] + ".html")
+                except OSError:
+                    pass
+        if all_pdf:
+            shutil.rmtree(img_dir, ignore_errors=True)
+
+    if "excel" not in formats:
+        log(f"내보내기 완료: {len(rows)}개 → {out_dir}")
+        return {"folder": out_dir, "files": files, "count": len(rows), "photos": len(img_jobs) if with_photos else 0}
+
+    # 엑셀 ------------------------------------------------------------
+    F = "맑은 고딕"
+    fill = lambda c: PatternFill("solid", fgColor=c)
+    SEG_COLOR = {"건강기능식품": ("3182F6", "EAF3FF"), "일반식품": ("0EA371", "E6F7EF"), "해외구매대행": ("7B4DFF", "F1ECFF"),
+                 "화장품": ("F2547D", "FFEDF2"), "소모품": ("F08C00", "FFF4E2")}
+    head_fill = fill("191F28")
+    head_font = Font(bold=True, color="FFFFFF", name=F, size=10)
+    body_font = Font(name=F, size=10, color="333D4B")
+    bold_font = Font(name=F, size=11, bold=True, color="191F28")
+    thin = Side(style="thin", color="E5E8EB")
+    border = Border(bottom=thin)
+    wrap = Alignment(wrap_text=True, vertical="center")
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    zebra = fill("F9FAFB")
+    date_txt = datetime.now().strftime("%Y. %m. %d")
+
+    def banner(sheet, ncols, subtitle):
+        sheet.sheet_view.showGridLines = False
+        for rr, h in ((1, 46), (2, 24), (3, 10)):
+            sheet.row_dimensions[rr].height = h
+        for c in range(1, ncols + 1):
+            sheet.cell(row=1, column=c).fill = fill("3182F6")
+            sheet.cell(row=2, column=c).fill = fill("3182F6")
+        t = sheet.cell(row=1, column=1, value=f"  {title}")
+        t.font = Font(name=F, size=20, bold=True, color="FFFFFF")
+        t.alignment = Alignment(vertical="bottom")
+        s = sheet.cell(row=2, column=1, value=f"   {subtitle}")
+        s.font = Font(name=F, size=10, color="DCEBFF")
+        s.alignment = Alignment(vertical="top")
+
+    def header_row(sheet, r, headers_):
+        for c, h in enumerate(headers_, 1):
+            cell = sheet.cell(row=r, column=c, value=h)
+            cell.fill, cell.font, cell.alignment = head_fill, head_font, center
+        sheet.row_dimensions[r].height = 30
+
+    def print_setup(sheet, landscape=True):
+        sheet.page_setup.orientation = "landscape" if landscape else "portrait"
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.page_setup.fitToWidth = 1
+        sheet.page_setup.fitToHeight = 0
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.print_options.horizontalCentered = True
+        sheet.page_margins.left = sheet.page_margins.right = 0.4
+        sheet.oddFooter.center.text = f"{title}  ·  &P / &N"
+
+    wb = Workbook()
+
+    # 요약 시트
+    ws0 = wb.active
+    ws0.title = "요약"
+    banner(ws0, 6, f"{date_txt}  ·  제품 {len(rows)}종")
+    for c, w in enumerate([22, 14, 16, 16, 16, 4], 1):
+        ws0.column_dimensions[get_column_letter(c)].width = w
+    prices = [r["판매가"] for r in rows if isinstance(r.get("판매가"), (int, float))]
+    kpis = [("총 제품 수", f"{len(rows)}종"), ("평균 판매가", f"{int(sum(prices) / len(prices)):,}원" if prices else "-"),
+            ("최저가", f"{min(prices):,}원" if prices else "-"), ("최고가", f"{max(prices):,}원" if prices else "-")]
+    for i, (k, v) in enumerate(kpis):
+        col = 1 + i
+        kc = ws0.cell(row=5, column=col, value=k)
+        vc = ws0.cell(row=6, column=col, value=v)
+        kc.font = Font(name=F, size=9, color="8B95A1", bold=True)
+        vc.font = Font(name=F, size=16, bold=True, color="191F28")
+        for cc in (kc, vc):
+            cc.fill = fill("F2F4F6")
+            cc.alignment = Alignment(horizontal="center", vertical="center")
+    ws0.row_dimensions[5].height = 22
+    ws0.row_dimensions[6].height = 34
+    header_row(ws0, 8, ["상품구분", "제품 수", "평균가", "최저가", "최고가"])
+    groups = {}
+    for r in rows:
+        groups.setdefault(r.get("상품구분") or "미지정", []).append(r)
+    rr = 9
+    for g, items in groups.items():
+        ps = [x["판매가"] for x in items if isinstance(x.get("판매가"), (int, float))]
+        vals = [g, len(items), int(sum(ps) / len(ps)) if ps else None, min(ps) if ps else None, max(ps) if ps else None]
+        dark, light = SEG_COLOR.get(g, ("4E5968", "F2F4F6"))
+        for c, v in enumerate(vals, 1):
+            cell = ws0.cell(row=rr, column=c, value=v)
+            cell.font, cell.border = body_font, border
+            cell.alignment = Alignment(horizontal="left" if c == 1 else "right", vertical="center", indent=1)
+            if c >= 3:
+                cell.number_format = '#,##0"원"'
+        ws0.cell(row=rr, column=1).font = Font(name=F, size=10, bold=True, color=dark)
+        ws0.cell(row=rr, column=1).fill = fill(light)
+        ws0.row_dimensions[rr].height = 24
+        rr += 1
+    rr += 1
+    ws0.cell(row=rr, column=1, value="시트 안내").font = bold_font
+    for i, t in enumerate(["· 제품: 제품별 전체 정보와 대표 사진", "· 성분별: 제품-성분 한 줄씩 (필터로 성분 검색)",
+                           "· 사진 폴더 열을 누르면 해당 제품 사진 폴더가 열려요" if with_photos else ""], 1):
+        if t:
+            ws0.cell(row=rr + i, column=1, value=t).font = Font(name=F, size=10, color="4E5968")
+    print_setup(ws0, landscape=False)
+
+    ws = wb.create_sheet("제품")
+    headers = ["사진"] + list(rows[0].keys())
+    if with_photos:
+        headers.append("사진 폴더")
+    banner(ws, len(headers), f"{date_txt}  ·  제품 {len(rows)}종  ·  케어톡 어드민 기준")
+    HR = 4                                   # 머리글 줄
+    header_row(ws, HR, headers)
+
+    widths = {"사진": 15, "제품명": 28, "영문 제품명": 28, "주요 성분": 30, "기타 함유 성분": 26, "비표기 성분(엑셀)": 30,
+              "구매대행 안내": 40, "기능성": 50, "주의사항": 45,
+              "원재료": 40, "보관방법": 40, "제조시설 안내": 40, "섭취방법": 26, "영양정보(1회분)": 30,
+              "대표이미지 URL": 40, "추가이미지 URL": 40, "상세이미지 URL": 40, "제조사 주소": 30,
+              "유통사 주소": 30, "상품 설명": 40, "사진 폴더": 30}
+    for c, h in enumerate(headers, 1):
+        ws.column_dimensions[get_column_letter(c)].width = widths.get(h, 14)
+
+    for n, r in enumerate(rows):
+        ri = HR + 1 + n
+        vals = [""] + list(r.values())
+        if with_photos:
+            vals.append(os.path.join("사진", safe_name(f"{r['제품ID']}_{r['제품명']}")))
+        dark, light = SEG_COLOR.get(r.get("상품구분"), ("4E5968", "F2F4F6"))
+        for c, v in enumerate(vals, 1):
+            cell = ws.cell(row=ri, column=c, value=v)
+            cell.font, cell.alignment, cell.border = body_font, wrap, border
+            if n % 2:
+                cell.fill = zebra
+            h = headers[c - 1]
+            if h in ("판매가", "재고") and isinstance(v, (int, float)):
+                cell.number_format = '#,##0"원"' if h == "판매가" else "#,##0"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif h == "제품명":
+                cell.font = bold_font
+            elif h == "상품구분":
+                cell.font = Font(name=F, size=10, bold=True, color=dark)
+                cell.fill = fill(light)
+                cell.alignment = center
+            elif h == "판매상태":
+                cell.font = Font(name=F, size=10, bold=True, color="0EA371" if v == "판매중" else "F04452")
+                cell.alignment = center
+            elif h in ("제품ID", "적립금(%)", "수수료(%)", "저장상태"):
+                cell.alignment = center
+        if with_photos:
+            pc = ws.cell(row=ri, column=len(headers))
+            pc.hyperlink = vals[-1]
+            pc.value = "📁 사진 열기"
+            pc.font = Font(name=F, size=10, color="3182F6", underline="single")
+        ws.row_dimensions[ri].height = 84
+        raw = thumbs.get(r["제품ID"])
+        if raw:
+            try:
+                im = Image.open(io.BytesIO(raw)).convert("RGB")
+                im.thumbnail((100, 100))
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                buf.seek(0)
+                xi = XLImage(buf)
+                xi.anchor = f"A{ri}"
+                ws.add_image(xi)
+            except Exception as ex:
+                log("엑셀 이미지 실패", r["제품ID"], ex)
+    ws.freeze_panes = f"C{HR + 1}"
+    ws.auto_filter.ref = f"A{HR}:{get_column_letter(len(headers))}{HR + len(rows)}"
+    print_setup(ws)
+    ws.print_title_rows = f"{HR}:{HR}"
+
+    ws2 = wb.create_sheet("성분별")
+    h2 = list(ing_rows[0].keys()) if ing_rows else ["제품ID", "제품명", "성분명"]
+    banner(ws2, len(h2), f"{date_txt}  ·  성분 {len(ing_rows)}건")
+    header_row(ws2, HR, h2)
+    if ing_rows:
+        prev, band = None, False
+        for n, r in enumerate(ing_rows):
+            ri = HR + 1 + n
+            if r["제품ID"] != prev:
+                band, prev = not band, r["제품ID"]
+            for c, v in enumerate(r.values(), 1):
+                cell = ws2.cell(row=ri, column=c, value=v)
+                cell.font, cell.alignment, cell.border = body_font, wrap, border
+                if band:
+                    cell.fill = zebra
+            ws2.cell(row=ri, column=3).font = bold_font
+            amt = ws2.cell(row=ri, column=6)
+            amt.font = Font(name=F, size=10, bold=True, color="3182F6")
+            amt.alignment = Alignment(horizontal="right", vertical="center")
+            ws2.row_dimensions[ri].height = 22
+        for c, w in enumerate([9, 28, 20, 20, 24, 10, 8, 13, 60], 1):
+            ws2.column_dimensions[get_column_letter(c)].width = w
+        # 기준치 대비(%) 데이터 막대
+        try:
+            from openpyxl.formatting.rule import DataBarRule
+            last = HR + len(ing_rows)
+            ws2.conditional_formatting.add(f"H{HR + 1}:H{last}", DataBarRule(start_type="num", start_value=0, end_type="num",
+                                                                              end_value=100, color="3182F6"))
+        except Exception:
+            pass
+        ws2.freeze_panes = f"A{HR + 1}"
+        ws2.auto_filter.ref = f"A{HR}:{get_column_letter(len(h2))}{HR + len(ing_rows)}"
+    else:
+        ws2.cell(row=HR + 1, column=1, value="성분 정보가 있는 제품이 없습니다.").font = body_font
+    print_setup(ws2)
+    wb.active = 0
+
+    xlsx = os.path.join(out_dir, f"엑셀_{stamp}.xlsx")
+    wb.save(xlsx)
+    files.insert(0, xlsx)
+    log(f"내보내기 완료: {len(rows)}개 → {out_dir}")
+    return {"folder": out_dir, "files": files, "count": len(rows), "photos": len(img_jobs) if with_photos else 0}
+
+
+PREVIEWS = {}
+
+
+def make_preview(ids, kind, title, show_price, show_hidden=False):
+    import docs_export
+    title = (title or "").strip() or "제품 안내"
+    with store.lock:
+        entries = [store.items[i] for i in ids if i in store.items]
+    if not entries:
+        raise ApiError("선택한 제품이 없습니다.")
+    pmap = priv.by_pid() if show_hidden else {}
+    rows, prods = [], []
+    for e in entries:
+        r, ir, imgs, _ = build_rows(e, show_hidden, pmap.get(e["list"].get("product_id")))
+        rows.append(r)
+        prods.append({"row": r, "img": imgs[0] if imgs else None, "ings": ir})
+    if kind == "excel":
+        html_ = docs_export.excel_preview_html(rows, title)
+    elif kind in docs_export.DOC_KINDS:
+        html_ = docs_export.preview_html(kind, prods, title, show_price)
+    else:
+        raise ApiError("알 수 없는 형식입니다.")
+    PREVIEWS.clear()
+    key = str(int(time.time() * 1000))
+    PREVIEWS[key] = html_
+    return key
+
+
+# ---------------------------------------------------------------- 웹 서버
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+
+    def do_GET(self):
+        p = urlparse(self.path).path
+        if p in ("/", "/index.html"):
+            with open(UI_PATH, encoding="utf-8") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if p == "/icon.png":
+            if os.path.exists(ICON_PNG):
+                with open(ICON_PNG, "rb") as f:
+                    return self._send(200, f.read(), "image/png")
+            return self._send(404, {})
+        if p == "/api/status":
+            uid, pw, _, _ = read_config()
+            return self._send(200, {
+                "loading": store.loading, "progress": store.progress, "error": store.error,
+                "updated": store.updated, "count": len(store.items),
+                "configured": bool(uid and pw and read_api_url()),
+            })
+        if p == "/preview":
+            key = (parse_qs(urlparse(self.path).query).get("k") or [""])[0]
+            if key in PREVIEWS:
+                return self._send(200, PREVIEWS[key], "text/html; charset=utf-8")
+            return self._send(404, "미리보기가 만료됐어요. 다시 눌러주세요.", "text/plain; charset=utf-8")
+        if p == "/api/account":
+            uid, pw, _, _ = read_config()
+            return self._send(200, {"id": uid, "has_password": bool(pw), "api_url": read_api_url()})   # 비밀번호는 화면에 보내지 않음
+        if p == "/api/products":
+            return self._send(200, store.summaries())
+        if p == "/api/private":
+            return self._send(200, priv.state())
+        if p == "/api/ping":
+            return self._send(200, {"app": "caretoc-helper"})
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        p = urlparse(self.path).path
+        try:
+            if p == "/api/refresh":
+                started = store.refresh_async()
+                return self._send(200, {"started": started})
+            if p == "/api/export":
+                b = self._body()
+                ids = [int(x) for x in b.get("ids") or []]
+                res = export(ids, bool(b.get("photos", True)), b.get("formats") or ["excel"],
+                             b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)))
+                return self._send(200, res)
+            if p == "/api/private/import":
+                n = int(self.headers.get("Content-Length") or 0)
+                if not n or n > 60 * 1024 * 1024:
+                    return self._send(400, {"error": "파일이 비어 있거나 너무 커요."})
+                raw = self.rfile.read(n)
+                fname = (parse_qs(urlparse(self.path).query).get("name") or ["엑셀"])[0]
+                priv.import_xlsx(os.path.basename(fname), raw)
+                return self._send(200, priv.state())
+            if p == "/api/private/link":
+                priv.link({str(k): v for k, v in (self._body().get("links") or {}).items()})
+                return self._send(200, priv.state())
+            if p == "/api/private/clear":
+                priv.clear()
+                return self._send(200, priv.state())
+            if p == "/api/open":
+                b = self._body()
+                target = b.get("path") or OUTPUT_DIR
+                target = os.path.abspath(target)
+                if not target.startswith(os.path.abspath(BASE_DIR)):
+                    return self._send(400, {"error": "허용되지 않은 경로"})
+                os.makedirs(OUTPUT_DIR, exist_ok=True)
+                os.startfile(target)
+                return self._send(200, {"ok": True})
+            if p == "/api/preview":
+                b = self._body()
+                key = make_preview([int(x) for x in b.get("ids") or []], b.get("kind") or "",
+                                   b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)))
+                return self._send(200, {"url": f"/preview?k={key}"})
+            if p == "/api/account":
+                b = self._body()
+                uid = (b.get("id") or "").strip()
+                pw = b.get("password") or ""
+                if not pw:                       # 비밀번호를 비워두면 기존 비밀번호 유지
+                    _, pw, _, _ = read_config()
+                if not uid or not pw:
+                    return self._send(400, {"error": "아이디와 비밀번호를 입력해주세요."})
+                api_url = (b.get("api_url") or "").strip().rstrip("/") or read_api_url()
+                if not api_url:
+                    return self._send(400, {"error": "서버 주소를 입력해주세요."})
+                if not re.match(r"^https?://[^\s]+$", api_url):
+                    return self._send(400, {"error": "서버 주소는 https:// 로 시작해야 해요."})
+                if "\n" in uid or "\n" in pw:
+                    return self._send(400, {"error": "줄바꿈은 입력할 수 없어요."})
+                with client.lock:
+                    client.base = api_url
+                    try:
+                        client.login(uid, pw)    # 실패하면 ApiError → 저장하지 않음
+                    finally:
+                        client.base = None
+                write_login(uid, pw, api_url)
+                started = store.refresh_async() if b.get("refresh") else False
+                return self._send(200, {"ok": True, "refreshing": started})
+            if p == "/api/config":
+                os.startfile(CONFIG_PATH)
+                return self._send(200, {"ok": True})
+            if p == "/api/quit":
+                self._send(200, {"ok": True})
+                threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+                return
+        except ApiError as e:
+            return self._send(400, {"error": str(e)})
+        except Exception as e:
+            log("오류", traceback.format_exc())
+            return self._send(500, {"error": f"오류가 발생했습니다: {e}"})
+        return self._send(404, {"error": "not found"})
+
+
+def already_running(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1.5) as r:
+            return json.loads(r.read()).get("app") == "caretoc-helper"
+    except Exception:
+        return False
+
+
+def msgbox(text):
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, APP_TITLE, 0x40)
+    except Exception:
+        log(text)
+
+
+def main():
+    _, _, port, _ = read_config()
+    url = f"http://127.0.0.1:{port}/"
+    if already_running(port):
+        msgbox("제품 정리 도우미가 이미 실행 중이에요.\n작업 표시줄에서 창을 찾아주세요.")
+        return
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError:
+        msgbox(f"{port} 포트를 사용할 수 없어요.\nconfig.ini 에서 port 값을 다른 숫자로 바꿔주세요.")
+        return
+    log("시작:", url)
+    if not store.items:
+        uid, pw, _, _ = read_config()
+        if uid and pw:
+            store.refresh_async()
+
+    if "--server" in sys.argv:          # 창 없이 서버만 (테스트용)
+        server.serve_forever()
+        return
+
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        import webview
+    except ImportError:
+        webbrowser.open(url)            # 창 라이브러리가 없으면 브라우저로
+        server_thread_wait()
+        return
+    try:
+        webview.create_window(APP_TITLE, url, width=1320, height=900, min_size=(900, 620))
+        webview.start(private_mode=False, storage_path=os.path.join(DATA_DIR, "webview"),
+                      icon=ICON_ICO if os.path.exists(ICON_ICO) else None)
+    except Exception:
+        log("창 열기 실패, 브라우저로 엽니다", traceback.format_exc())
+        webbrowser.open(url)
+        server_thread_wait()
+    os._exit(0)                          # 창을 닫으면 프로그램 종료
+
+
+def server_thread_wait():
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        log("치명적 오류", traceback.format_exc())
+        msgbox("프로그램 실행 중 오류가 발생했어요.\n" + LOG_PATH + " 파일을 확인해주세요.")

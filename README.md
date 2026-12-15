@@ -8,6 +8,7 @@
 | QR 명함 만들기 | QR·이미지를 끌어다 놓고 명함 앞·뒷면 시안 PNG와 인쇄용 PDF 만들기 (윈도우 전용) | [qr-card](qr-card/) |
 | 굿밸런스 데일리 자동화 | 추적이력, 현금영수증을 자동으로 발급해줘요 (윈도우 전용) | [daily-automation](daily-automation/) |
 | 카톡 단체발송 | 엑셀·CSV 명단의 거래처에게 카카오톡으로 사진과 문구를 한 명씩 보내줘요 (윈도우 전용) | [kakao-bulk-sender](kakao-bulk-sender/) |
+| 제품 정리 도우미 | 케어톡 어드민 제품을 검색·선택해 엑셀·리플렛·브로셔·카탈로그로 내보내요 (윈도우 전용) | [product-helper](product-helper/) |
 
 ## 링크
 
