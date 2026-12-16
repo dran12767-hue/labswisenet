@@ -403,6 +403,14 @@ def _ing_key(s):
     return ING_ALIAS.get(k, k)
 
 
+def num_or_none(v):
+    try:
+        f = float(str(v).replace(",", "").replace("원", "").strip())
+        return int(f) if f == int(f) else f
+    except ValueError:
+        return None
+
+
 def split_private(text):
     """엑셀 성분 칸을 항목 단위로 나눔 (괄호 안 쉼표는 유지)"""
     out = []
@@ -489,12 +497,17 @@ class PrivateStore:
                 name, text = col("제품명", "상품명"), col("성분")
                 if name and text:
                     rows.append({"row": len(rows) + 1, "sheet": ws.title, "brand": col("브랜드"),
-                                 "name": name, "pkg": col("용량", "구성"), "text": text})
+                                 "name": name, "pkg": col("용량", "구성"), "text": text, "form": col("형태"),
+                                 "usage": col("용법"), "months": col("개월수"), "doc_price": num_or_none(
+                                     next((cells[i] for i, h in enumerate(head) if "의사전용몰" in h and i < len(cells)), ""))})
         if not rows:
             raise ApiError("엑셀에서 '제품명'과 '성분' 열을 찾지 못했어요.")
         with store.lock:
             prods = [(pid, v["list"].get("name") or "", v["list"].get("brand_name") or "",
                       v["list"].get("product_package") or "") for pid, v in store.items.items()]
+        # 예전에 직접 골라 둔 연결은 다시 불러와도 유지
+        kept = {(_norm(r.get("brand")), _norm(r["name"]), _norm(r.get("pkg"))): r.get("pid")
+                for r in self.data.get("rows") or [] if r.get("checked") and not r.get("auto")}
         for r in rows:
             c = self._candidates(r["brand"], r["name"], r["pkg"], prods)
             r["cands"] = [{"id": pid, "name": pn, "score": s} for s, pid, pn in c]
@@ -503,6 +516,9 @@ class PrivateStore:
             r["pid"] = c[0][1] if c and sure else None
             r["auto"] = bool(r["pid"])
             r["checked"] = bool(r["pid"])
+            k = (_norm(r["brand"]), _norm(r["name"]), _norm(r["pkg"]))
+            if k in kept:
+                r["pid"], r["auto"], r["checked"] = kept[k], False, True
         with self.lock:
             self.data = {"source": filename, "imported": datetime.now().strftime("%Y-%m-%d %H:%M"), "rows": rows}
             self.save()
@@ -688,15 +704,141 @@ def build_rows(entry, show_hidden=False, private=None):
     return row, ing_rows, imgs, extra_imgs
 
 
-def export(ids, with_photos=True, formats=("excel",), title="제품 안내", show_price=True, show_hidden=False):
+# ---------------------------------------------------------------- 엑셀 (회사 '전체 통합본' 양식)
+def _months(package, d):
+    """용량과 용법으로 개월수 계산 (예: 120캡슐, 하루 2캡슐 → 2개월)"""
+    m = re.search(r"\((\d+개월)\)", package or "")
+    if m:
+        return m.group(1)
+    try:
+        per = float(d.get("guide_per_day")) * float(d.get("guide_per_once"))
+    except (TypeError, ValueError):
+        return None
+    n = re.findall(r"(\d[\d,]*)\s*(?:캡슐|정|포|츄어블|개|스틱|병|앰플|구미|젤리)", package or "")
+    if not n or per <= 0:
+        return None
+    days = float(n[-1].replace(",", "")) / per
+    return f"{round(days / 30)}개월" if days >= 28 else (f"{round(days)}일" if days >= 1 else None)
+
+
+def form_rows(entries, show_hidden=False):
+    """양식 한 줄씩. 사이트 정보를 우선 쓰고, 사이트에 없는 칸(형태·의사전용몰 가격 등)은 불러온 엑셀에서 채움"""
+    linked = {}
+    for x in priv.data.get("rows") or []:
+        if x.get("pid"):
+            linked.setdefault(int(x["pid"]), x)
+    out = []
+    for e in entries:
+        li, d = e["list"], e.get("detail") or {}
+        pid = li.get("product_id")
+        x = linked.get(pid) or {}
+        r, ir, imgs, _ = build_rows(e, show_hidden, None)
+        names = [ln for ln in r["주요 성분"].split("\n") if ln]
+        text = (", " if len(names) > 6 else "\n").join(names)
+        if show_hidden and x.get("text"):
+            # 엑셀에 적어 둔 문구를 그대로 쓰고, 거기에 없는 사이트 숨김 성분만 덧붙임
+            text = x["text"]
+            have, flat = {_ing_key(i) for i in split_private(text)}, _norm(text)
+            for ln, row in zip(names, ir):
+                if row.get("구분") == "세부정보" and _ing_key(ln) not in have and _norm(row["성분명"]) not in flat:
+                    text += "\n" + ln
+        pkg = li.get("product_package") or x.get("pkg") or ""
+        day, once = d.get("guide_per_day"), d.get("guide_per_once")
+        use = ", ".join(([f"1일 {day}회"] if day else []) + ([f"1회 {once}{d.get('guide_unit') or ''}"] if once else []))
+        same = x and _norm(x.get("pkg")) == _norm(pkg) and _norm(x.get("usage")) == _norm(use)
+        months = (x.get("months") if same else None) or _months(pkg, d) or x.get("months")
+        form = x.get("form")
+        if not form:
+            m = re.search(r"\d\s*(캡슐|정|포|츄어블|스틱|병|앰플|구미|젤리)", pkg)
+            form = m.group(1) if m else (d.get("guide_unit") if d.get("guide_unit") in ("캡슐", "정", "포") else None)
+        out.append({"pid": pid, "img": imgs[0] if imgs else None, "브랜드": r["브랜드"] or x.get("brand") or "", "제품명": li.get("name") or "",
+                    "형태": form or "-", "용량": pkg or "-", "용법": use or x.get("usage") or "-", "개월수": months or "-",
+                    "성분": text, "의사전용몰 가격 (개당)": x.get("doc_price"), "판매가": li.get("base_price")})
+    order = {}
+    for o in out:                                # 같은 브랜드끼리 모으기 (처음 담은 순서 유지)
+        order.setdefault(o["브랜드"], len(order))
+    return sorted(out, key=lambda o: order[o["브랜드"]])
+
+
+def write_form_xlsx(path, rows, thumbs, show_doc_price=False):
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, AnchorMarker
+    from openpyxl.drawing.xdr import XDRPositiveSize2D
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+    from openpyxl.utils import get_column_letter
+    from PIL import Image
+    cols = [("제품사진", 25.625), ("브랜드", 15.125), ("제품명", 63.75), ("형태", 7.125), ("용량", 19.5), ("용법", 18.0),
+            ("개월수", 7.5), ("성분", 112.25), ("의사전용몰 가격 (개당)", 22.0), ("판매가", 11.0)]
+    if not show_doc_price:
+        cols = [c for c in cols if not c[0].startswith("의사전용몰")]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.sheet_view.zoomScale = 70
+    font = Font(name="맑은 고딕", size=11)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin, med = Side(style="thin"), Side(style="medium")
+    last = len(cols)
+    side = lambda c, top, bottom: Border(left=med if c == 1 else thin, right=med if c == last else thin, top=top, bottom=bottom)
+    for c, (h, w) in enumerate(cols, 1):
+        ws.column_dimensions[get_column_letter(c)].width = w
+        cell = ws.cell(row=1, column=c, value=h)
+        cell.font, cell.border = font, side(c, med, med)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.fill = PatternFill("solid", fgColor="FFF2CC")
+    ws.row_dimensions[1].height = 17.25
+    PX = 9525                                    # 1픽셀 = 9525 EMU
+    for n, r in enumerate(rows):
+        ri = n + 2
+        end = n == len(rows) - 1 or rows[n + 1]["브랜드"] != r["브랜드"]      # 브랜드가 바뀌는 곳은 굵은 선
+        for c, (h, _) in enumerate(cols, 1):
+            cell = ws.cell(row=ri, column=c, value=None if c == 1 else r.get(h))
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                cell.data_type = "s"
+            cell.font, cell.alignment = font, center
+            cell.border = side(c, med if n == 0 else thin, med if end else thin)
+            if h in ("의사전용몰 가격 (개당)", "판매가"):
+                cell.number_format = "#,##0"
+        lines = sum(max(1, -(-sum(2 if ord(ch) > 0x2E80 else 1 for ch in ln) // 108)) for ln in str(r["성분"] or "").split("\n"))
+        height = min(400, max(129.75, lines * 17 + 12))
+        ws.row_dimensions[ri].height = height
+        raw = thumbs.get(r["pid"])
+        if raw:
+            try:
+                im = Image.open(io.BytesIO(raw))
+                if im.mode in ("RGBA", "LA", "P"):      # 투명 배경은 흰색으로
+                    im = im.convert("RGBA")
+                    bg = Image.new("RGB", im.size, "white")
+                    bg.paste(im, mask=im.split()[3])
+                    im = bg
+                im = im.convert("RGB")
+                im.thumbnail((360, 360))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=88)
+                buf.seek(0)
+                xi = XLImage(buf)
+                k = 157 / max(im.size)
+                w, h_ = round(im.size[0] * k), round(im.size[1] * k)
+                mark = AnchorMarker(col=0, row=ri - 1, colOff=max(0, (184 - w) // 2) * PX, rowOff=max(0, int(height * 96 / 72 - h_) // 2) * PX)
+                xi.anchor = OneCellAnchor(_from=mark, ext=XDRPositiveSize2D(w * PX, h_ * PX))
+                ws.add_image(xi)
+            except Exception as ex:
+                log("엑셀 이미지 실패", r["pid"], ex)
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = "1:1"
+    wb.save(path)
+
+
+def export(ids, with_photos=True, formats=("excel",), title="제품 안내", show_price=True, show_hidden=False,
+           show_doc_price=False):
     import shutil
     import docs_export
     formats = [f for f in formats if f in ("excel", "leaflet", "brochure", "catalog")] or ["excel"]
     title = (title or "").strip() or "제품 안내"
-    from openpyxl import Workbook
-    from openpyxl.drawing.image import Image as XLImage
-    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
-    from openpyxl.utils import get_column_letter
     from PIL import Image
 
     with store.lock:
@@ -794,206 +936,8 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
         log(f"내보내기 완료: {len(rows)}개 → {out_dir}")
         return {"folder": out_dir, "files": files, "count": len(rows), "photos": len(img_jobs) if with_photos else 0}
 
-    # 엑셀 ------------------------------------------------------------
-    F = "맑은 고딕"
-    fill = lambda c: PatternFill("solid", fgColor=c)
-    SEG_COLOR = {"건강기능식품": ("3182F6", "EAF3FF"), "일반식품": ("0EA371", "E6F7EF"), "해외구매대행": ("7B4DFF", "F1ECFF"),
-                 "화장품": ("F2547D", "FFEDF2"), "소모품": ("F08C00", "FFF4E2")}
-    head_fill = fill("191F28")
-    head_font = Font(bold=True, color="FFFFFF", name=F, size=10)
-    body_font = Font(name=F, size=10, color="333D4B")
-    bold_font = Font(name=F, size=11, bold=True, color="191F28")
-    thin = Side(style="thin", color="E5E8EB")
-    border = Border(bottom=thin)
-    wrap = Alignment(wrap_text=True, vertical="center")
-    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    zebra = fill("F9FAFB")
-    date_txt = datetime.now().strftime("%Y. %m. %d")
-
-    def banner(sheet, ncols, subtitle):
-        sheet.sheet_view.showGridLines = False
-        for rr, h in ((1, 46), (2, 24), (3, 10)):
-            sheet.row_dimensions[rr].height = h
-        for c in range(1, ncols + 1):
-            sheet.cell(row=1, column=c).fill = fill("3182F6")
-            sheet.cell(row=2, column=c).fill = fill("3182F6")
-        t = sheet.cell(row=1, column=1, value=f"  {title}")
-        t.font = Font(name=F, size=20, bold=True, color="FFFFFF")
-        t.alignment = Alignment(vertical="bottom")
-        s = sheet.cell(row=2, column=1, value=f"   {subtitle}")
-        s.font = Font(name=F, size=10, color="DCEBFF")
-        s.alignment = Alignment(vertical="top")
-
-    def header_row(sheet, r, headers_):
-        for c, h in enumerate(headers_, 1):
-            cell = sheet.cell(row=r, column=c, value=h)
-            cell.fill, cell.font, cell.alignment = head_fill, head_font, center
-        sheet.row_dimensions[r].height = 30
-
-    def print_setup(sheet, landscape=True):
-        sheet.page_setup.orientation = "landscape" if landscape else "portrait"
-        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
-        sheet.page_setup.fitToWidth = 1
-        sheet.page_setup.fitToHeight = 0
-        sheet.sheet_properties.pageSetUpPr.fitToPage = True
-        sheet.print_options.horizontalCentered = True
-        sheet.page_margins.left = sheet.page_margins.right = 0.4
-        sheet.oddFooter.center.text = f"{title}  ·  &P / &N"
-
-    wb = Workbook()
-
-    # 요약 시트
-    ws0 = wb.active
-    ws0.title = "요약"
-    banner(ws0, 6, f"{date_txt}  ·  제품 {len(rows)}종")
-    for c, w in enumerate([22, 14, 16, 16, 16, 4], 1):
-        ws0.column_dimensions[get_column_letter(c)].width = w
-    prices = [r["판매가"] for r in rows if isinstance(r.get("판매가"), (int, float))]
-    kpis = [("총 제품 수", f"{len(rows)}종"), ("평균 판매가", f"{int(sum(prices) / len(prices)):,}원" if prices else "-"),
-            ("최저가", f"{min(prices):,}원" if prices else "-"), ("최고가", f"{max(prices):,}원" if prices else "-")]
-    for i, (k, v) in enumerate(kpis):
-        col = 1 + i
-        kc = ws0.cell(row=5, column=col, value=k)
-        vc = ws0.cell(row=6, column=col, value=v)
-        kc.font = Font(name=F, size=9, color="8B95A1", bold=True)
-        vc.font = Font(name=F, size=16, bold=True, color="191F28")
-        for cc in (kc, vc):
-            cc.fill = fill("F2F4F6")
-            cc.alignment = Alignment(horizontal="center", vertical="center")
-    ws0.row_dimensions[5].height = 22
-    ws0.row_dimensions[6].height = 34
-    header_row(ws0, 8, ["상품구분", "제품 수", "평균가", "최저가", "최고가"])
-    groups = {}
-    for r in rows:
-        groups.setdefault(r.get("상품구분") or "미지정", []).append(r)
-    rr = 9
-    for g, items in groups.items():
-        ps = [x["판매가"] for x in items if isinstance(x.get("판매가"), (int, float))]
-        vals = [g, len(items), int(sum(ps) / len(ps)) if ps else None, min(ps) if ps else None, max(ps) if ps else None]
-        dark, light = SEG_COLOR.get(g, ("4E5968", "F2F4F6"))
-        for c, v in enumerate(vals, 1):
-            cell = ws0.cell(row=rr, column=c, value=v)
-            cell.font, cell.border = body_font, border
-            cell.alignment = Alignment(horizontal="left" if c == 1 else "right", vertical="center", indent=1)
-            if c >= 3:
-                cell.number_format = '#,##0"원"'
-        ws0.cell(row=rr, column=1).font = Font(name=F, size=10, bold=True, color=dark)
-        ws0.cell(row=rr, column=1).fill = fill(light)
-        ws0.row_dimensions[rr].height = 24
-        rr += 1
-    rr += 1
-    ws0.cell(row=rr, column=1, value="시트 안내").font = bold_font
-    for i, t in enumerate(["· 제품: 제품별 전체 정보와 대표 사진", "· 성분별: 제품-성분 한 줄씩 (필터로 성분 검색)",
-                           "· 사진 폴더 열을 누르면 해당 제품 사진 폴더가 열려요" if with_photos else ""], 1):
-        if t:
-            ws0.cell(row=rr + i, column=1, value=t).font = Font(name=F, size=10, color="4E5968")
-    print_setup(ws0, landscape=False)
-
-    ws = wb.create_sheet("제품")
-    headers = ["사진"] + list(rows[0].keys())
-    if with_photos:
-        headers.append("사진 폴더")
-    banner(ws, len(headers), f"{date_txt}  ·  제품 {len(rows)}종  ·  케어톡 어드민 기준")
-    HR = 4                                   # 머리글 줄
-    header_row(ws, HR, headers)
-
-    widths = {"사진": 15, "제품명": 28, "영문 제품명": 28, "주요 성분": 30, "기타 함유 성분": 26, "세부정보(엑셀)": 30,
-              "구매대행 안내": 40, "기능성": 50, "주의사항": 45,
-              "원재료": 40, "보관방법": 40, "제조시설 안내": 40, "섭취방법": 26, "영양정보(1회분)": 30,
-              "대표이미지 URL": 40, "추가이미지 URL": 40, "상세이미지 URL": 40, "제조사 주소": 30,
-              "유통사 주소": 30, "상품 설명": 40, "사진 폴더": 30}
-    for c, h in enumerate(headers, 1):
-        ws.column_dimensions[get_column_letter(c)].width = widths.get(h, 14)
-
-    for n, r in enumerate(rows):
-        ri = HR + 1 + n
-        vals = [""] + list(r.values())
-        if with_photos:
-            vals.append(os.path.join("사진", safe_name(f"{r['제품ID']}_{r['제품명']}")))
-        dark, light = SEG_COLOR.get(r.get("상품구분"), ("4E5968", "F2F4F6"))
-        for c, v in enumerate(vals, 1):
-            cell = ws.cell(row=ri, column=c, value=v)
-            cell.font, cell.alignment, cell.border = body_font, wrap, border
-            if n % 2:
-                cell.fill = zebra
-            h = headers[c - 1]
-            if h in ("판매가", "재고") and isinstance(v, (int, float)):
-                cell.number_format = '#,##0"원"' if h == "판매가" else "#,##0"
-                cell.alignment = Alignment(horizontal="right", vertical="center")
-            elif h == "제품명":
-                cell.font = bold_font
-            elif h == "상품구분":
-                cell.font = Font(name=F, size=10, bold=True, color=dark)
-                cell.fill = fill(light)
-                cell.alignment = center
-            elif h == "판매상태":
-                cell.font = Font(name=F, size=10, bold=True, color="0EA371" if v == "판매중" else "F04452")
-                cell.alignment = center
-            elif h in ("제품ID", "적립금(%)", "수수료(%)", "저장상태"):
-                cell.alignment = center
-        if with_photos:
-            pc = ws.cell(row=ri, column=len(headers))
-            pc.hyperlink = vals[-1]
-            pc.value = "📁 사진 열기"
-            pc.font = Font(name=F, size=10, color="3182F6", underline="single")
-        ws.row_dimensions[ri].height = 84
-        raw = thumbs.get(r["제품ID"])
-        if raw:
-            try:
-                im = Image.open(io.BytesIO(raw)).convert("RGB")
-                im.thumbnail((100, 100))
-                buf = io.BytesIO()
-                im.save(buf, "PNG")
-                buf.seek(0)
-                xi = XLImage(buf)
-                xi.anchor = f"A{ri}"
-                ws.add_image(xi)
-            except Exception as ex:
-                log("엑셀 이미지 실패", r["제품ID"], ex)
-    ws.freeze_panes = f"C{HR + 1}"
-    ws.auto_filter.ref = f"A{HR}:{get_column_letter(len(headers))}{HR + len(rows)}"
-    print_setup(ws)
-    ws.print_title_rows = f"{HR}:{HR}"
-
-    ws2 = wb.create_sheet("성분별")
-    h2 = list(ing_rows[0].keys()) if ing_rows else ["제품ID", "제품명", "성분명"]
-    banner(ws2, len(h2), f"{date_txt}  ·  성분 {len(ing_rows)}건")
-    header_row(ws2, HR, h2)
-    if ing_rows:
-        prev, band = None, False
-        for n, r in enumerate(ing_rows):
-            ri = HR + 1 + n
-            if r["제품ID"] != prev:
-                band, prev = not band, r["제품ID"]
-            for c, v in enumerate(r.values(), 1):
-                cell = ws2.cell(row=ri, column=c, value=v)
-                cell.font, cell.alignment, cell.border = body_font, wrap, border
-                if band:
-                    cell.fill = zebra
-            ws2.cell(row=ri, column=3).font = bold_font
-            amt = ws2.cell(row=ri, column=6)
-            amt.font = Font(name=F, size=10, bold=True, color="3182F6")
-            amt.alignment = Alignment(horizontal="right", vertical="center")
-            ws2.row_dimensions[ri].height = 22
-        for c, w in enumerate([9, 28, 20, 20, 24, 10, 8, 13, 60], 1):
-            ws2.column_dimensions[get_column_letter(c)].width = w
-        # 기준치 대비(%) 데이터 막대
-        try:
-            from openpyxl.formatting.rule import DataBarRule
-            last = HR + len(ing_rows)
-            ws2.conditional_formatting.add(f"H{HR + 1}:H{last}", DataBarRule(start_type="num", start_value=0, end_type="num",
-                                                                              end_value=100, color="3182F6"))
-        except Exception:
-            pass
-        ws2.freeze_panes = f"A{HR + 1}"
-        ws2.auto_filter.ref = f"A{HR}:{get_column_letter(len(h2))}{HR + len(ing_rows)}"
-    else:
-        ws2.cell(row=HR + 1, column=1, value="성분 정보가 있는 제품이 없습니다.").font = body_font
-    print_setup(ws2)
-    wb.active = 0
-
     xlsx = os.path.join(out_dir, f"엑셀_{stamp}.xlsx")
-    wb.save(xlsx)
+    write_form_xlsx(xlsx, form_rows(entries, show_hidden), thumbs, show_doc_price)
     files.insert(0, xlsx)
     log(f"내보내기 완료: {len(rows)}개 → {out_dir}")
     return {"folder": out_dir, "files": files, "count": len(rows), "photos": len(img_jobs) if with_photos else 0}
@@ -1002,7 +946,7 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
 PREVIEWS = {}
 
 
-def make_preview(ids, kind, title, show_price, show_hidden=False):
+def make_preview(ids, kind, title, show_price, show_hidden=False, show_doc_price=False):
     import docs_export
     title = (title or "").strip() or "제품 안내"
     with store.lock:
@@ -1016,7 +960,7 @@ def make_preview(ids, kind, title, show_price, show_hidden=False):
         rows.append(r)
         prods.append({"row": r, "img": imgs[0] if imgs else None, "ings": ir})
     if kind == "excel":
-        html_ = docs_export.excel_preview_html(rows, title)
+        html_ = docs_export.excel_preview_html(form_rows(entries, show_hidden), show_doc_price)
     elif kind in docs_export.DOC_KINDS:
         html_ = docs_export.preview_html(kind, prods, title, show_price)
     else:
@@ -1091,7 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
                 b = self._body()
                 ids = [int(x) for x in b.get("ids") or []]
                 res = export(ids, bool(b.get("photos", True)), b.get("formats") or ["excel"],
-                             b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)))
+                             b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)),
+                                   bool(b.get("doc_price", False)))
                 return self._send(200, res)
             if p == "/api/private/import":
                 n = int(self.headers.get("Content-Length") or 0)
@@ -1119,7 +1064,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/preview":
                 b = self._body()
                 key = make_preview([int(x) for x in b.get("ids") or []], b.get("kind") or "",
-                                   b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)))
+                                   b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)),
+                                   bool(b.get("doc_price", False)))
                 return self._send(200, {"url": f"/preview?k={key}"})
             if p == "/api/account":
                 b = self._body()

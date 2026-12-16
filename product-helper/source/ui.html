@@ -232,7 +232,7 @@
       <div class="basket" id="basket"></div>
       <div class="fmt-h">내보낼 형식 <span>여러 개 골라도 돼요</span></div>
       <div class="fmts" id="fmts">
-        <button data-f="excel"><b>엑셀</b><span>전체 정보 표</span></button>
+        <button data-f="excel"><b>엑셀</b><span>통합본 양식</span></button>
         <button data-f="leaflet"><b>리플렛</b><span>한 장 요약 PDF</span></button>
         <button data-f="brochure"><b>브로셔</b><span>제품별 상세 PDF</span></button>
         <button data-f="catalog"><b>카탈로그</b><span>구분별 목록 PDF</span></button>
@@ -241,6 +241,7 @@
         <input class="titlein" id="docTitle" placeholder="문서 제목 (예: 2026 겨울 추천 제품)" maxlength="40">
         <div class="opt sm">가격 표시 <button class="tg on" id="tgPrice"></button></div>
       </div>
+      <div class="opt sm" id="optDoc">엑셀에 의사전용몰 가격 넣기 <button class="tg" id="tgDoc"></button></div>
       <div class="opt sm">사진도 폴더에 저장 <button class="tg on" id="tgPhoto"></button></div>
       <div class="opt sm">세부정보도 넣기 <button class="tg" id="tgHidden"></button></div>
       <div class="hidwarn" id="hidWarn">평소에는 넣지 않는 성분이 함께 들어가요. 프로그램을 다시 켜면 자동으로 꺼져요.</div>
@@ -268,6 +269,7 @@ let seg='전체', sellingOnly=false, photos=localStorage.getItem('photos')!=='0'
 let view=localStorage.getItem('view')||'card', sortKey=null, sortDir=1;
 let formats=new Set(JSON.parse(localStorage.getItem('formats')||'["excel"]'));
 let showPrice=localStorage.getItem('price')!=='0';
+let showDoc=localStorage.getItem('docPrice')==='1';
 let showHidden=false;   // 일부러 저장하지 않음: 켤 때마다 직접 켜야 함
 const FMT_NAME={excel:'엑셀',leaflet:'리플렛',brochure:'브로셔',catalog:'카탈로그'};
 const fmt=n=>n==null?'':Number(n).toLocaleString('ko-KR')+'원';
@@ -352,6 +354,7 @@ function renderFormats(){
   document.querySelectorAll('#fmts button').forEach(b=>b.classList.toggle('on',formats.has(b.dataset.f)));
   const hasDoc=[...formats].some(f=>f!=='excel');
   $('#docOpts').style.display=hasDoc?'block':'none';
+  $('#optDoc').style.display=formats.has('excel')?'':'none';
   const names=['excel','leaflet','brochure','catalog'].filter(f=>formats.has(f)).map(f=>FMT_NAME[f]);
   $('#btnExport').disabled=!sel.size||!formats.size;
   $('#btnPreview').disabled=!sel.size||!formats.size;
@@ -406,7 +409,7 @@ async function doExport(){
   const fl=['excel','leaflet','brochure','catalog'].filter(f=>formats.has(f));
   modal(`<div class="spin"></div><h3>만들고 있어요</h3><p>${ids.length}개 제품으로 ${fl.map(f=>FMT_NAME[f]).join(', ')}을(를) 만들고 있어요.<br>잠시만 기다려주세요.</p>`);
   try{
-    const r=await api('/api/export',{ids,photos,formats:fl,title:$('#docTitle').value,price:showPrice,hidden:showHidden});
+    const r=await api('/api/export',{ids,photos,formats:fl,title:$('#docTitle').value,price:showPrice,hidden:showHidden,doc_price:showDoc});
     const fname=p=>p.split(/[\\/]/).pop();
     const ext=p=>(p.split('.').pop()||'').toUpperCase().replace('XLSX','XLS');
     modal(`<div class="ic"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3182F6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
@@ -460,7 +463,7 @@ async function showPreview(kind){
   document.querySelectorAll('#pvTabs button').forEach(b=>b.classList.toggle('on',b.dataset.k===kind));
   $('#pvLoad').style.display='flex';
   try{
-    const r=await api('/api/preview',{ids:[...sel.keys()],kind,title:$('#docTitle').value,price:showPrice,hidden:showHidden});
+    const r=await api('/api/preview',{ids:[...sel.keys()],kind,title:$('#docTitle').value,price:showPrice,hidden:showHidden,doc_price:showDoc});
     $('#pvFrame').src=r.url;
   }catch(e){$('#pvLoad').style.display='none';toast(e.message)}
 }
@@ -478,6 +481,8 @@ $('#pvClose').onclick=closePv;
 $('#pvExport').onclick=()=>{closePv();doExport()};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('#pv').classList.contains('show'))closePv();else if($('#modal').classList.contains('show')&&!$('#modalBox .spin'))closeModal()}});
 $('#fmts').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const f=b.dataset.f;formats.has(f)?formats.delete(f):formats.add(f);localStorage.setItem('formats',JSON.stringify([...formats]));renderFormats()});
+$('#tgDoc').classList.toggle('on',showDoc);
+$('#tgDoc').onclick=()=>{showDoc=!showDoc;localStorage.setItem('docPrice',showDoc?'1':'0');$('#tgDoc').classList.toggle('on',showDoc)};
 $('#tgPrice').classList.toggle('on',showPrice);
 $('#tgPrice').onclick=()=>{showPrice=!showPrice;localStorage.setItem('price',showPrice?'1':'0');$('#tgPrice').classList.toggle('on',showPrice)};
 $('#docTitle').value=localStorage.getItem('docTitle')||'';

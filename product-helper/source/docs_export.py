@@ -895,29 +895,30 @@ def preview_html(kind, products, title, show_price):
     return maker(products, title, show_price).replace("</head>", PREVIEW_CSS + "</head>", 1)
 
 
-def excel_preview_html(rows, title):
-    cols = ["제품명", "브랜드", "상품구분", "구성", "판매가", "주요 성분", "섭취방법", "제조사"]
-    head = "".join(f"<th>{c}</th>" for c in ["사진"] + cols)
+def excel_preview_html(rows, show_doc_price=False):
+    """실제 엑셀과 같은 열·순서·색으로 보여주는 미리보기"""
+    cols = ["브랜드", "제품명", "형태", "용량", "용법", "개월수", "성분", "의사전용몰 가격 (개당)", "판매가"]
+    if not show_doc_price:
+        cols.remove("의사전용몰 가격 (개당)")
+    head = "".join(f"<th>{E(c)}</th>" for c in ["제품사진"] + cols)
     body = ""
     for i, r in enumerate(rows):
-        cells = []
+        end = i == len(rows) - 1 or rows[i + 1]["브랜드"] != r["브랜드"]
+        tds = ""
         for c in cols:
             v = r.get(c)
-            if c == "판매가" and isinstance(v, (int, float)):
-                v = f"{int(v):,}원"
-            cells.append(f"<td>{E(v).replace(chr(10), '<br>')}</td>")
-        img = f"<img src='{E(r.get('대표이미지 URL'))}'>" if r.get("대표이미지 URL") else ""
-        body += f"<tr class='{'z' if i % 2 else ''}'><td>{img}</td>{''.join(cells)}</tr>"
-    css = """body{margin:0;padding:20px;background:#E9ECEF;font-family:'Pretendard Variable','Malgun Gothic',sans-serif}
-    .sheet{background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.1)}
-    .bn{background:#3182F6;color:#fff;padding:20px 24px}.bn h1{margin:0;font-size:22px}.bn p{margin:4px 0 0;opacity:.85;font-size:13px}
-    table{border-collapse:collapse;width:100%;font-size:12px}th{background:#191F28;color:#fff;padding:9px 8px;text-align:left;white-space:nowrap}
-    td{padding:8px;border-bottom:1px solid #E5E8EB;vertical-align:middle;color:#333D4B}tr.z td{background:#F9FAFB}
-    td:nth-child(2){font-weight:700;color:#191F28}td img{width:52px;height:52px;object-fit:contain;border-radius:6px;background:#fff}
-    .nt{padding:12px 24px;color:#8B95A1;font-size:12px}"""
-    return (f"<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>{FONT}<style>{css}</style></head><body><div class='sheet'>"
-            f"<div class='bn'><h1>{E(title)}</h1><p>제품 {len(rows)}종 · 엑셀 미리보기 (주요 열만 표시)</p></div>"
-            f"<table><tr>{head}</tr>{body}</table><div class='nt'>실제 엑셀에는 요약 시트, 전체 정보 열, 성분별 시트가 함께 들어가요.</div></div></body></html>")
+            if isinstance(v, (int, float)):
+                v = f"{v:,}"
+            tds += f"<td{' class=ing' if c == '성분' else ''}>{E(v).replace(chr(10), '<br>')}</td>"
+        img = f"<img src='{E(r['img'])}'>" if r.get("img") else ""
+        body += f"<tr{' class=end' if end else ''}><td>{img}</td>{tds}</tr>"
+    css = """body{margin:0;padding:20px;background:#E9ECEF;font-family:'Malgun Gothic',sans-serif;color:#000}
+    table{border-collapse:collapse;width:100%;min-width:1080px;font-size:12px;background:#fff;border:2px solid #000}
+    th{background:#FFF2CC;font-weight:400;padding:5px 8px;border:1px solid #000;border-bottom:2px solid #000;white-space:nowrap}
+    td{padding:6px 8px;border:1px solid #000;text-align:center;vertical-align:middle;word-break:keep-all}
+    td.ing{min-width:280px;word-break:normal}tr.end td{border-bottom:2px solid #000}td img{width:96px;height:96px;object-fit:contain}"""
+    return (f"<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'><style>{css}</style></head><body>"
+            f"<table><tr>{head}</tr>{body}</table></body></html>")
 
 
 def make_doc(kind, products, out_dir, base_name, title, show_price):
