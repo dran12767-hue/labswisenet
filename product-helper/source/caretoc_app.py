@@ -646,6 +646,42 @@ class PrivateStore:
 
 priv = PrivateStore()
 
+# 사용자가 정한 검색 기준: pct = 기준치 %, add = {검색어: [직접 추가한 제품 ID]}
+RULES_PATH = os.path.join(DATA_DIR, "search_rules.json")
+RULES_LOCK = threading.Lock()
+
+
+def read_rules():
+    try:
+        with open(RULES_PATH, encoding="utf-8") as f:
+            j = json.load(f)
+        return {"pct": j.get("pct") or STD_PCT, "add": j.get("add") or {}, "default": STD_PCT}
+    except (OSError, ValueError, AttributeError):
+        return {"pct": STD_PCT, "add": {}, "default": STD_PCT}
+
+
+def write_rules(body):
+    with RULES_LOCK:
+        r = read_rules()
+        if "pct" in body:
+            v = num_or_none(body["pct"])
+            if v is None or not 1 <= v <= 1000:
+                raise ApiError("기준치는 1에서 1000 사이 숫자로 입력해주세요.")
+            r["pct"] = v
+        if body.get("term"):
+            ids = sorted({int(x) for x in body.get("ids") or []})
+            if ids:
+                r["add"][str(body["term"])] = ids
+            else:
+                r["add"].pop(str(body["term"]), None)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = RULES_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pct": r["pct"], "add": r["add"]}, f, ensure_ascii=False)
+        os.replace(tmp, RULES_PATH)
+        return r
+
+
 
 # ---------------------------------------------------------------- 내보내기
 def safe_name(s, maxlen=60):
@@ -1116,6 +1152,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"id": uid, "has_password": bool(pw), "api_url": read_api_url()})   # 비밀번호는 화면에 보내지 않음
         if p == "/api/products":
             return self._send(200, store.summaries())
+        if p == "/api/rules":
+            return self._send(200, read_rules())
         if p == "/api/private":
             return self._send(200, priv.state())
         if p == "/api/ping":
@@ -1146,6 +1184,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/private/link":
                 priv.link({str(k): v for k, v in (self._body().get("links") or {}).items()})
                 return self._send(200, priv.state())
+            if p == "/api/rules":
+                return self._send(200, write_rules(self._body()))
             if p == "/api/private/clear":
                 priv.clear()
                 return self._send(200, priv.state())
