@@ -82,6 +82,11 @@
   .tag.hid{background:#FFF4E6;color:#D9480F}
   .right{text-align:right;flex:none}
   .price{font-size:16px;font-weight:700}
+  .more-d{border:0;background:transparent;color:var(--t3);font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:6px 0 0;white-space:nowrap}
+  .more-d:hover{color:var(--blue)}.more-d.on{color:#D9480F}
+  .modal textarea{width:100%;height:130px;border-radius:14px;border:2px solid transparent;background:var(--bg);padding:12px 16px;font:inherit;font-size:15px;line-height:1.6;outline:0;color:var(--t1);resize:vertical}
+  .modal textarea:focus{background:#fff;border-color:var(--blue)}
+  .dhave{text-align:left;font-size:13px;line-height:1.6;color:var(--t2);background:var(--bg);border-radius:14px;padding:12px 16px;margin-bottom:12px;max-height:130px;overflow:auto}
   .pkg{font-size:13px;color:var(--t3);margin-top:2px}
   mark{background:#FFE58F;color:inherit;border-radius:3px;padding:0 1px}
   .seg{display:inline-flex;background:#E5E8EB;border-radius:12px;padding:3px;margin-right:6px}
@@ -190,11 +195,28 @@
   .pvtabs button.on{background:#fff;color:var(--t1);box-shadow:0 1px 3px rgba(0,0,0,.08)}
   .pvhead .sp2{flex:1}
   .pvhead .sub,.pvhead .cta{width:auto;height:44px;margin:0;padding:0 18px;font-size:15px;border-radius:12px}
+  .pvhead .pvx{height:44px;padding:0 18px;border:0;border-radius:12px;background:#191F28;color:#fff;font:inherit;font-size:15px;font-weight:700;cursor:pointer;white-space:nowrap}
+  .pvhead .pvx:hover{background:#333D4B}.pvhead .pvx b{margin-right:4px}
   .pvframe{flex:1;border:0;width:100%;background:#E9ECEF}
   .pvload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#E9ECEF}
   .pvwrap{flex:1;position:relative;display:flex}
   .spin{width:40px;height:40px;border:4px solid var(--blue-l);border-top-color:var(--blue);border-radius:50%;animation:sp 0.8s linear infinite;margin:0 auto 16px}
   @keyframes sp{to{transform:rotate(360deg)}}
+  .ctarow button,header button{white-space:nowrap}
+  .topbar{display:none;align-items:center;gap:12px;background:var(--blue-l);border-radius:16px;padding:14px 20px;margin-bottom:12px;font-size:15px;font-weight:600;color:var(--t1)}
+  .topbar.show{display:flex}.topbar span{flex:1}.topbar button{background:var(--blue);color:#fff;font-size:14px;font-weight:700;border-radius:10px;padding:8px 14px}
+  .topbar button.x{background:transparent;color:var(--t2)}
+  .opt a{color:var(--blue);cursor:pointer;font-weight:600;margin-left:4px}
+  .modal.wide{width:540px;max-height:calc(100vh - 40px);overflow:auto}
+  .drop{border:2px dashed #C5CCD4;border-radius:16px;min-height:130px;display:flex;align-items:center;justify-content:center;padding:14px;margin-bottom:14px;color:var(--t2);font-size:14px;line-height:1.6;cursor:pointer}
+  .drop.over{border-color:var(--blue);background:var(--blue-l)}.drop img{max-width:100%;max-height:160px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.15)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+  .chk{text-align:left;border-radius:14px;padding:12px 14px;margin-bottom:8px;background:var(--bg);font-size:14px;font-weight:600;line-height:1.5;color:var(--t1)}
+  .chk.warn,.chk.stop{background:#FFF0F0;color:#C92A2A}.chk small{display:block;font-weight:500;color:var(--t2);margin-top:2px}
+  .setg{text-align:left;border-top:1px solid var(--line);padding:16px 0}.setg h4{font-size:15px;font-weight:700;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between}
+  .modal .setg p{font-size:13px;margin-bottom:10px}.setg .bt{display:flex;flex-wrap:wrap;gap:6px}
+  .setg .bt button{background:var(--bg);font-size:14px;font-weight:600;border-radius:10px;padding:9px 13px;color:var(--t1)}.setg .bt button.b{background:var(--blue);color:#fff}
+  .setg input.dir{width:100%;height:42px;border:0;border-radius:10px;background:var(--bg);padding:0 12px;font-size:14px;margin-bottom:8px;outline:0;color:var(--t1)}
 </style>
 </head>
 <body>
@@ -204,12 +226,16 @@
     <h1>제품 정리 도우미</h1>
     <div class="sp"></div>
     <button class="ghost" id="btnPriv">세부정보</button>
+    <button class="ghost" id="btnContact">담당자 명함</button>
+    <button class="ghost" id="btnSettings">설정</button>
     <button class="ghost" id="btnAccount">로그인 설정</button>
     <button class="ghost" id="btnFolder">내보낸 폴더</button>
     <button class="ghost" id="btnRefresh">새로 불러오기</button>
     <button class="ghost" id="btnQuit">종료</button>
   </header>
 
+  <div class="topbar" id="infoUp"></div>
+  <div class="topbar" id="infoCh"></div>
   <div class="notice" id="notice">
     <b>로그인 정보가 필요해요.</b><br>
     케어톡 어드민 아이디와 비밀번호를 입력하면 제품 정보를 불러올 수 있어요.<br>
@@ -249,9 +275,12 @@
         <button data-f="leaflet"><b>리플렛</b><span>한 장 요약 PDF</span></button>
         <button data-f="brochure"><b>브로셔</b><span>제품별 상세 PDF</span></button>
         <button data-f="catalog"><b>카탈로그</b><span>구분별 목록 PDF</span></button>
+        <button data-f="compare" style="grid-column:1/-1"><b>제품 비교표</b><span>함량·용법·가격을 나란히 PDF (2개 이상)</span></button>
       </div>
       <div id="docOpts">
         <input class="titlein" id="docTitle" placeholder="문서 제목 (예: 2026 겨울 추천 제품)" maxlength="40">
+        <input class="titlein" id="customer" placeholder="거래처 이름 (예: ○○의원, 표지에 '귀중')" maxlength="40">
+        <div class="opt sm"><span>담당자 명함 넣기 <a id="lnContact">수정</a></span> <button class="tg on" id="tgContact"></button></div>
         <div class="opt sm">가격 표시 <button class="tg on" id="tgPrice"></button></div>
       </div>
       <div class="opt sm" id="optDoc">엑셀에 의사전용몰 가격 넣기 <button class="tg" id="tgDoc"></button></div>
@@ -268,7 +297,7 @@
 
 <div class="pvbg" id="pv"><div class="pvbox">
   <div class="pvhead"><h3>미리보기</h3><div class="pvtabs" id="pvTabs"></div><div class="sp2"></div>
-    <button class="sub" id="pvClose">닫기</button><button class="cta" id="pvExport">이대로 내보내기</button></div>
+    <button class="cta" id="pvExport">이대로 내보내기</button><button class="pvx" id="pvClose"><b>✕</b> 미리보기 닫기</button></div>
   <div class="pvwrap"><iframe class="pvframe" id="pvFrame"></iframe><div class="pvload" id="pvLoad"><div class="spin"></div></div></div>
 </div></div>
 <div class="toast" id="toast"></div>
@@ -285,7 +314,10 @@ let formats=new Set(JSON.parse(localStorage.getItem('formats')||'["excel"]'));
 let showPrice=localStorage.getItem('price')!=='0';
 let showDoc=localStorage.getItem('docPrice')==='1';
 let showHidden=false;   // 일부러 저장하지 않음: 켤 때마다 직접 켜야 함
-const FMT_NAME={excel:'엑셀',leaflet:'리플렛',brochure:'브로셔',catalog:'카탈로그'};
+const FMT_NAME={excel:'엑셀',leaflet:'리플렛',brochure:'브로셔',catalog:'카탈로그',compare:'제품 비교표'};
+const FMTS=Object.keys(FMT_NAME);
+let useContact=localStorage.getItem('contact')!=='0';
+const docBody=()=>({ids:[...sel.keys()],title:$('#docTitle').value,price:showPrice,hidden:showHidden,doc_price:showDoc,contact:useContact,customer:$('#customer').value});
 const fmt=n=>n==null?'':Number(n).toLocaleString('ko-KR')+'원';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm=s=>String(s||'').toLowerCase().replace(/[\s\-_·.,()\[\]]/g,'');
@@ -382,7 +414,7 @@ function render(terms){
         <td>${CK}</td><td>${p.thumb?`<img class="mini" loading="lazy" src="${esc(p.thumb)}">`:'<div class="mini"></div>'}</td>
         <td class="nm">${hl(p.name,terms)}<small>${hl(p.name_eng,terms)}</small></td>
         <td>${hl(p.brand,terms)}</td><td>${esc(p.segment)}</td>
-        <td class="ings">${showHidden&&(p.hidden||[]).length?`<span style="color:#D9480F">세부정보 · ${p.hidden.slice(0,4).map(i=>hl(i,terms)).join(', ')}${p.hidden.length>4?` 외 ${p.hidden.length-4}종`:''}</span><br>`:''}${ings.map(i=>hl(i,terms)).join(', ')}</td>
+        <td class="ings">${showHidden&&(p.hidden||[]).length?`<span style="color:#D9480F">세부정보 · ${p.hidden.slice(0,4).map(i=>hl(i,terms)).join(', ')}${p.hidden.length>4?` 외 ${p.hidden.length-4}종`:''}</span><br>`:''}${ings.map(i=>hl(i,terms)).join(', ')} <button class="more-d ${p.mine?'on':''}" data-d="${p.id}">${p.mine?'세부정보 수정':'+ 세부정보'}</button></td>
         <td>${esc(p.package)}</td><td class="num">${fmt(p.price)}</td>
         <td>${p.selling?'<span class="tag ing">판매중</span>':'<span class="tag off">판매중지</span>'}</td></tr>`}).join('')+`</tbody></table>`+more;
     return;
@@ -403,7 +435,7 @@ function render(terms){
           ${ings.map(i=>`<span class="tag ${p._hits.length?'hit':'ing'}">${hl(i,terms)}</span>`).join('')}${p._add?'<span class="tag add">직접 추가</span>':''}${p._low?'<span class="tag off">원재료에만 있음</span>':''}
         </div>
       </div>
-      <div class="right"><div class="price">${fmt(p.price)}</div><div class="pkg">${esc(p.package)}</div></div>
+      <div class="right"><div class="price">${fmt(p.price)}</div><div class="pkg">${esc(p.package)}</div><button class="more-d ${p.mine?'on':''}" data-d="${p.id}">${p.mine?'세부정보 수정':'+ 세부정보'}</button></div>
     </div>`}).join('')+more;
 }
 
@@ -420,10 +452,9 @@ function renderFormats(){
   const hasDoc=[...formats].some(f=>f!=='excel');
   $('#docOpts').style.display=hasDoc?'block':'none';
   $('#optDoc').style.display=formats.has('excel')?'':'none';
-  const names=['excel','leaflet','brochure','catalog'].filter(f=>formats.has(f)).map(f=>FMT_NAME[f]);
   $('#btnExport').disabled=!sel.size||!formats.size;
   $('#btnPreview').disabled=!sel.size||!formats.size;
-  $('#btnExport').textContent=!formats.size?'형식을 골라주세요':sel.size?`${sel.size}개 ${names.join('·')}로 내보내기`:`${names.join('·')}로 내보내기`;
+  $('#btnExport').textContent=!formats.size?'형식을 골라주세요':sel.size?`${sel.size}개 제품 내보내기`:'내보내기';
 }
 
 function toggle(id){
@@ -448,7 +479,25 @@ async function load(){
   saveSel();buildChips();search();
 }
 
-let wasLoading=false;
+let wasLoading=false,teamRev=null;
+function showInfo(s){
+  const u=s.update,U=$('#infoUp'),c=s.changes||{},C=$('#infoCh');
+  const su=u&&localStorage.getItem('skipVer')!==u.latest,sc=c.count&&localStorage.getItem('seenCh')!==c.at;
+  U.classList.toggle('show',!!su);C.classList.toggle('show',!!sc);
+  if(su&&U._k!==u.latest){U._k=u.latest;U.innerHTML=`<span>새 버전 ${esc(u.latest)}이 나왔어요. ${esc(u.notes)}</span><button id="upGo">받기</button><button class="x" id="upNo">닫기</button>`;
+    $('#upGo').onclick=()=>updateModal(u.latest);$('#upNo').onclick=()=>{localStorage.setItem('skipVer',u.latest);U.classList.remove('show')}}
+  if(sc&&C._k!==c.at){C._k=c.at;C.innerHTML=`<span>제품 ${c.count}개의 정보가 달라졌어요.</span><button id="chGo">보기</button><button class="x" id="chNo">닫기</button>`;
+    const seen=()=>{localStorage.setItem('seenCh',c.at);C.classList.remove('show')};
+    $('#chNo').onclick=seen;$('#chGo').onclick=async()=>{try{const j=await api('/api/changes');seen();
+      modal(`<h3>달라진 제품 ${j.items.length}개</h3><p>${esc(j.at.slice(0,16))}에 불러오면서 확인했어요.</p><div class="alist" style="max-height:50vh">${j.items.map(x=>`<div class="chk">${esc(x.name)}${sel.has(x.id)?' <span class="tag">담은 제품</span>':''}<small>${esc(x.text)}</small></div>`).join('')}</div><button class="cta" id="mClose">확인</button>`,true);
+      $('#mClose').onclick=closeModal}catch(e){toast(e.message)}}}
+}
+function updateModal(v){
+  modal(`<h3>새 버전 ${esc(v)} 받기</h3><p style="text-align:left">1. [받기]를 누르면 다운로드 페이지가 열려요.<br>2. 이 프로그램을 끄고, 받은 파일의 압축을 새 폴더에 풀어요.<br>3. 지금 폴더의 <b>config.ini</b> 파일과 <b>data</b> 폴더를 새 폴더에 덮어써요. 로그인과 세부정보가 그대로 옮겨져요.</p>
+    <div class="row"><button class="sub" id="upF">지금 폴더 열기</button><button class="cta" id="upD">받기</button></div>`,true);
+  $('#upD').onclick=()=>{api('/api/update/open',{}).catch(e=>toast(e.message))};
+  $('#upF').onclick=()=>api('/api/open',{path:'.'}).catch(e=>toast(e.message));
+}
 async function poll(){
   try{
     const s=await api('/api/status');
@@ -461,21 +510,39 @@ async function poll(){
       $('#bar').style.display='none';
       $('#status').innerHTML=s.error?`<span style="color:var(--red)">${esc(s.error)}</span>`:(s.updated?`마지막으로 불러온 시간 · ${esc(s.updated)}`:'');
     }
+    showInfo(s);
+    if(teamRev!==null&&s.team_rev!==teamRev){await load();toast('팀 설정을 새로 받았어요')}
+    teamRev=s.team_rev;
     if(wasLoading&&!s.loading){await load();if(!s.error)toast(`제품 ${s.count}개를 불러왔어요`)}
     wasLoading=s.loading;
   }catch(e){$('#status').innerHTML='<span style="color:var(--red)">프로그램이 종료되었어요. 바탕화면 아이콘으로 다시 실행해주세요.</span>'}
   setTimeout(poll,wasLoading?700:4000);
 }
 
-function modal(html){$('#modalBox').innerHTML=html;$('#modal').classList.add('show')}
+function modal(html,wide){$('#modalBox').classList.toggle('wide',!!wide);$('#modalBox').innerHTML=html;$('#modal').classList.add('show')}
 function closeModal(){$('#modal').classList.remove('show')}
 
+// 내보내기 전 점검: 문제가 있으면 먼저 알려줌
+let checking=false;
+async function startExport(){
+  if(checking)return;checking=true;
+  let L;try{L=await api('/api/check',{...docBody(),formats:FMTS.filter(f=>formats.has(f))})}
+  catch(e){modal(`<h3>점검하지 못했어요</h3><p>${esc(e.message)}</p><button class="cta" id="mClose">확인</button>`);$('#mClose').onclick=closeModal;return}
+  finally{checking=false}
+  if(!L.length)return doExport();
+  const stop=L.some(x=>x.level==='stop'),danger=L.some(x=>x.level==='warn');
+  const rank={stop:0,warn:1,info:2};L.sort((a,b)=>rank[a.level]-rank[b.level]);
+  modal(`<h3>${stop?'아직 만들 수 없어요':'내보내기 전에 확인해주세요'}</h3><p>${stop?'아래 내용을 먼저 고쳐주세요.':danger?'밖으로 보내면 안 되는 내용이 있는지 봐주세요.':'문제가 없으면 그대로 내보내세요.'}</p>
+    ${L.map(x=>`<div class="chk ${x.level}">${esc(x.text)}${x.names.length?`<small>${x.names.slice(0,4).map(esc).join(', ')}${x.names.length>4?` 외 ${x.names.length-4}개`:''}</small>`:''}</div>`).join('')}
+    <div class="row" style="margin-top:16px"><button class="sub" id="ckNo">돌아가기</button>${stop?'':'<button class="cta" id="ckOk">그대로 내보내기</button>'}</div>`,true);
+  $('#ckNo').onclick=closeModal;if($('#ckOk'))$('#ckOk').onclick=doExport;
+}
 async function doExport(){
   const ids=[...sel.keys()];
-  const fl=['excel','leaflet','brochure','catalog'].filter(f=>formats.has(f));
+  const fl=FMTS.filter(f=>formats.has(f));
   modal(`<div class="spin"></div><h3>만들고 있어요</h3><p>${ids.length}개 제품으로 ${fl.map(f=>FMT_NAME[f]).join(', ')}을(를) 만들고 있어요.<br>잠시만 기다려주세요.</p>`);
   try{
-    const r=await api('/api/export',{ids,photos,formats:fl,title:$('#docTitle').value,price:showPrice,hidden:showHidden,doc_price:showDoc});
+    const r=await api('/api/export',{...docBody(),photos,formats:fl});
     const fname=p=>p.split(/[\\/]/).pop();
     const ext=p=>(p.split('.').pop()||'').toUpperCase().replace('XLSX','XLS');
     modal(`<div class="ic"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3182F6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
@@ -499,6 +566,7 @@ $('#list').addEventListener('click',e=>{
   if(e.target.id==='more'){shown+=view==='table'?200:60;render();return}
   const th=e.target.closest('th[data-sort]');
   if(th){const k=th.dataset.sort;if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=1}search();return}
+  const dd=e.target.closest('[data-d]');if(dd){detailModal(+dd.dataset.d);return}
   const it=e.target.closest('.item,.row');if(it)toggle(+it.dataset.id);
 });
 function setView(v){
@@ -522,29 +590,31 @@ $('#unselAll').onclick=()=>{filtered.forEach(p=>sel.delete(p.id));saveSel();rend
 $('#btnClearSel').onclick=()=>{if(!sel.size)return;if(confirm('담은 제품을 모두 비울까요?')){sel.clear();saveSel();render()}};
 $('#tgPhoto').classList.toggle('on',photos);
 $('#tgPhoto').onclick=()=>{photos=!photos;localStorage.setItem('photos',photos?'1':'0');$('#tgPhoto').classList.toggle('on',photos)};
-$('#btnExport').onclick=doExport;
+$('#btnExport').onclick=startExport;
 let pvKind=null;
 async function showPreview(kind){
   pvKind=kind;
   document.querySelectorAll('#pvTabs button').forEach(b=>b.classList.toggle('on',b.dataset.k===kind));
   $('#pvLoad').style.display='flex';
   try{
-    const r=await api('/api/preview',{ids:[...sel.keys()],kind,title:$('#docTitle').value,price:showPrice,hidden:showHidden,doc_price:showDoc});
+    const r=await api('/api/preview',{...docBody(),kind});
     $('#pvFrame').src=r.url;
   }catch(e){$('#pvLoad').style.display='none';toast(e.message)}
 }
-$('#pvFrame').addEventListener('load',()=>{if($('#pvFrame').src)$('#pvLoad').style.display='none'});
+$('#pvFrame').addEventListener('load',()=>{try{$('#pvFrame').contentDocument.addEventListener('keydown',e=>{if(e.key==='Escape')closePv()})}catch(e){}if($('#pvFrame').src)$('#pvLoad').style.display='none'});
 $('#btnPreview').onclick=()=>{
-  const fl=['leaflet','brochure','catalog','excel'].filter(f=>formats.has(f));
+  const fl=['compare','leaflet','brochure','catalog','excel'].filter(f=>formats.has(f));
   if(!fl.length)return;
   $('#pvTabs').innerHTML=fl.map(f=>`<button data-k="${f}">${FMT_NAME[f]}</button>`).join('');
   $('#pv').classList.add('show');
+  api('/api/ui',{preview:true}).catch(()=>{});   // 열려 있는 동안 윈도우 X를 누르면 미리보기만 닫힘
   showPreview(fl[0]);
 };
 $('#pvTabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b&&b.dataset.k!==pvKind)showPreview(b.dataset.k)});
-const closePv=()=>{$('#pv').classList.remove('show');$('#pvFrame').removeAttribute('src');pvKind=null};
+const closePv=()=>{api('/api/ui',{preview:false}).catch(()=>{});$('#pv').classList.remove('show');$('#pvFrame').removeAttribute('src');pvKind=null};
 $('#pvClose').onclick=closePv;
-$('#pvExport').onclick=()=>{closePv();doExport()};
+$('#pv').addEventListener('click',e=>{if(e.target.id==='pv')closePv()});
+$('#pvExport').onclick=()=>{closePv();startExport()};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('#pv').classList.contains('show'))closePv();else if($('#modal').classList.contains('show')&&!$('#modalBox .spin'))closeModal()}});
 $('#fmts').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const f=b.dataset.f;formats.has(f)?formats.delete(f):formats.add(f);localStorage.setItem('formats',JSON.stringify([...formats]));renderFormats()});
 $('#tgDoc').classList.toggle('on',showDoc);
@@ -577,9 +647,95 @@ async function accountModal(){
 }
 $('#btnConfig').onclick=accountModal;
 
+// 담당자 명함·연락처
+async function contactModal(){
+  let c;try{c=await api('/api/contact')}catch(e){toast(e.message);return}
+  const F=[['name','이름'],['title','직함'],['phone','전화번호'],['email','이메일']];
+  modal(`<h3>담당자 명함</h3><p>리플렛·브로셔·카탈로그·비교표 위쪽에 들어가요. 이 PC에만 저장돼요.</p>
+    <div class="drop" id="cDrop"></div><input type="file" accept="image/*" id="cFile" style="display:none">
+    <div class="fld"><label>회사</label><input id="c_company" maxlength="60" value="${esc(c.company)}"></div>
+    <div class="two">${F.map(([k,n])=>`<div class="fld"><label>${n}</label><input id="c_${k}" maxlength="60" autocomplete="off" value="${esc(c[k])}"></div>`).join('')}</div>
+    <div class="err" id="cErr"></div>
+    <div class="row"><button class="sub" id="cNo">닫기</button><button class="cta" id="cOk">저장</button></div>`,true);
+  const draw=on=>{$('#cDrop').innerHTML=on?`<div><img src="/card.png?v=${Date.now()}"><br><a id="cDel" style="color:var(--red);font-weight:600">명함 빼기</a></div>`:'<div>명함 이미지를 여기로 끌어다 놓으세요.<br>눌러서 고를 수도 있어요. (JPG, PNG)</div>';
+    if(on)$('#cDel').onclick=async e=>{e.stopPropagation();try{await api('/api/contact/nocard',{});draw(false)}catch(x){toast(x.message)}}};
+  draw(c.card);
+  $('#cDrop')._draw=draw;
+  $('#cDrop').onclick=()=>$('#cFile').click();
+  $('#cFile').onchange=()=>sendCard($('#cFile').files[0]);
+  $('#cNo').onclick=closeModal;
+  $('#cOk').onclick=async()=>{const b={company:$('#c_company').value};F.forEach(([k])=>b[k]=$('#c_'+k).value);
+    try{await api('/api/contact',b);closeModal();toast('저장했어요')}catch(e){$('#cErr').textContent=e.message}};
+}
+async function sendCard(f){
+  if(!f)return;
+  if(!$('#cDrop')||!$('#modal').classList.contains('show'))await contactModal();
+  if(!$('#cDrop'))return;
+  $('#cErr').textContent='';
+  try{const r=await fetch('/api/contact/card',{method:'POST',body:await f.arrayBuffer()});const j=await r.json();if(!r.ok)throw new Error(j.error||'오류');
+    $('#cDrop')._draw(true);toast('명함을 넣었어요')}catch(e){$('#cErr').textContent=e.message}
+}
+// 이미지를 창 아무 곳에나 끌어다 놓으면 명함으로 등록 (다른 파일을 놓아도 화면이 넘어가지 않게 막음)
+document.addEventListener('dragover',e=>{e.preventDefault();if($('#cDrop'))$('#cDrop').classList.add('over')});
+document.addEventListener('dragleave',e=>{if($('#cDrop')&&!e.relatedTarget)$('#cDrop').classList.remove('over')});
+document.addEventListener('drop',e=>{
+  if($('#cDrop'))$('#cDrop').classList.remove('over');
+  const f=[...(e.dataTransfer?.files||[])][0];if(!f)return;
+  e.preventDefault();
+  if($('#modal').classList.contains('show')&&!$('#cDrop'))return;   // 다른 창이 떠 있을 때는 무시
+  if(/^image\//.test(f.type))sendCard(f);else toast('명함은 이미지 파일(JPG, PNG)로 넣어주세요')});
+$('#btnContact').onclick=contactModal;$('#lnContact').onclick=contactModal;
+$('#tgContact').classList.toggle('on',useContact);
+$('#tgContact').onclick=()=>{useContact=!useContact;localStorage.setItem('contact',useContact?'1':'0');$('#tgContact').classList.toggle('on',useContact)};
+
+// 설정: 자동 갱신, 팀 설정, 버전
+async function settingsModal(j){
+  if(!j){try{j=await api('/api/settings')}catch(e){toast(e.message);return}}
+  modal(`<h3>설정</h3>
+    <div class="setg"><h4>제품 정보 자동 갱신 <button class="tg ${j.auto?'on':''}" id="sAuto"></button></h4><p>불러온 지 ${j.hours}시간이 지나면 알아서 새로 불러와요. 가격이나 판매상태가 바뀌면 알려줘요.</p></div>
+    <div class="setg"><h4>팀 설정 공유</h4><p>세부정보(의사전용몰 가격 포함), 검색 기준, 직접 추가한 제품을 함께 써요. 로그인 정보와 명함은 공유하지 않아요.<br><b>표기하면 안 되는 성분이 들어 있으니 팀만 볼 수 있는 폴더를 쓰세요.</b></p>
+      <input class="dir" id="sDir" placeholder="팀 공유 폴더 주소" value="${esc(j.team_dir)}">
+      <div class="bt">${j.can_pick?'<button id="sPick">폴더 고르기</button>':''}<button class="b" id="sPush">내 설정 올리기</button><button id="sPull">지금 받기</button><button id="sFile">파일로 저장</button><button id="sImp">파일에서 받기</button></div>
+      <input type="file" accept=".json" id="sImpF" style="display:none">
+      <p style="margin:10px 0 0">${j.team_error?`<span style="color:var(--red)">${esc(j.team_error)}</span>`:j.team_at?`지금 쓰는 팀 설정 · ${esc(j.team_at.slice(0,16))}${j.team_by?' · '+esc(j.team_by):''}`:'아직 주고받은 팀 설정이 없어요.'}</p></div>
+    <div class="setg"><h4>버전 ${esc(j.version)}</h4><p>${j.latest?`새 버전 ${esc(j.latest)}이 있어요.`:'새 버전이 나오면 화면 위에 알려줘요.'}</p><div class="bt"><button id="sUp">${j.latest?'새 버전 받기':'새 버전 확인'}</button></div></div>
+    <div class="err" id="sErr"></div><button class="cta" id="sOk">닫기</button>`,true);
+  const err=e=>{$('#sErr').textContent=e.message;$('#sErr').scrollIntoView({block:'center'})};
+  const run=async(fn,msg)=>{$('#sErr').textContent='';try{const r=await fn();await load();settingsModal(r);toast(typeof msg==='function'?msg(r):msg)}catch(e){err(e)}};
+  const dir=()=>$('#sDir').value.trim()!==j.team_dir?api('/api/settings',{team_dir:$('#sDir').value}):Promise.resolve(j);
+  $('#sOk').onclick=async()=>{try{await dir();closeModal()}catch(e){err(e)}};
+  $('#sAuto').onclick=async()=>{try{const r=await api('/api/settings',{auto:!j.auto});j.auto=r.auto;$('#sAuto').classList.toggle('on',j.auto)}catch(e){toast(e.message)}};
+  if($('#sPick'))$('#sPick').onclick=async()=>{try{settingsModal(await api('/api/team/pick',{}))}catch(e){err(e)}};
+  $('#sPush').onclick=()=>run(async()=>{await dir();return api('/api/team/push',{})},'팀 설정을 올렸어요');
+  $('#sPull').onclick=()=>run(async()=>{const d=await dir();if(!d.team_dir)throw new Error('먼저 공유 폴더를 골라주세요.');return api('/api/team/pull',{})},r=>r.got?'팀 설정을 받았어요':'이미 최신이에요');
+  $('#sFile').onclick=()=>api('/api/team/file',{}).then(()=>toast('파일을 저장하고 폴더를 열었어요')).catch(err);
+  $('#sImp').onclick=()=>$('#sImpF').click();
+  $('#sImpF').onchange=()=>{const f=$('#sImpF').files[0];if(f)run(async()=>{const r=await fetch('/api/team/import',{method:'POST',body:await f.arrayBuffer()});const x=await r.json();if(!r.ok)throw new Error(x.error||'오류');return x},'팀 설정을 받았어요')};
+  $('#sUp').onclick=async()=>{if(j.latest)return updateModal(j.latest);try{const r=await api('/api/update/check',{});settingsModal(r);toast(r.latest?`새 버전 ${r.latest}이 있어요`:'최신 버전이에요')}catch(e){err(e)}};
+}
+$('#btnSettings').onclick=()=>settingsModal();
+
 // 세부정보
 $('#tgHidden').onclick=()=>{showHidden=!showHidden;$('#tgHidden').classList.toggle('on',showHidden);$('#hidWarn').classList.toggle('show',showHidden);render();
   if(pvKind)showPreview(pvKind)};
+// 제품 하나의 세부정보를 직접 적기
+async function detailModal(id){
+  let d;try{d=await api('/api/detail?id='+id)}catch(e){toast(e.message);return}
+  modal(`<h3>${esc(d.name)}</h3><p>사이트에 없는 성분을 한 줄에 하나씩 적어주세요.</p>
+    ${d.hidden.length?`<div class="dhave"><b>이미 있는 세부정보</b> (사이트 숨김 성분·엑셀)<br>${d.hidden.map(esc).join('<br>')}</div>`:''}
+    <div class="fld"><label>직접 추가</label><textarea id="dText" placeholder="예) 베르베린 200mg&#10;자몽종자추출물 20mg"></textarea></div>
+    <div class="err" id="dErr"></div>
+    <div class="row"><button class="sub" id="dNo">취소</button><button class="cta" id="dOk">저장</button></div>`);
+  $('#dText').value=d.mine;$('#dText').focus();
+  $('#dNo').onclick=closeModal;
+  $('#dOk').onclick=async()=>{
+    $('#dOk').disabled=true;$('#dErr').textContent='';
+    try{const j=await api('/api/detail',{id,text:$('#dText').value});const n=shown;await load();shown=n;render();closeModal();
+      toast(!j.mine?'직접 추가한 내용이 없어요':showHidden?'저장했어요':'저장했어요. 내보낼 때는 [세부정보도 넣기]를 켜주세요')}
+    catch(e){$('#dErr').textContent=e.message;$('#dOk').disabled=false}
+  };
+}
+
 async function privModal(st){
   if(!st){try{st=await api('/api/private')}catch(e){toast(e.message);return}}
   const pend=st.pending||[];
@@ -589,7 +745,7 @@ async function privModal(st){
   const list=pend.length?`<p style="text-align:left;margin:0 0 8px">자동으로 못 찾은 제품이에요. 맞는 제품을 골라주세요.</p><div class="plist">${pend.map(p=>`<div class="pr">
       <div class="n">${esc(p.brand?p.brand+' · ':'')}${esc(p.name)}</div><div class="t">${esc((p.text||'').replace(/\n/g,' '))}</div>
       <select data-row="${p.row}">${opts(p)}</select></div>`).join('')}</div>`:'';
-  modal(`<h3>세부정보</h3><p>사이트에 안 나오는 성분을 엑셀로 불러와요.<br>평소에는 내보내기에 안 들어가고, 검색에만 쓰여요.</p>
+  modal(`<h3>세부정보</h3><p>사이트에 안 나오는 성분을 엑셀로 불러와요.<br>평소에는 내보내기에 안 들어가고, 검색에만 쓰여요.<br>제품 하나만 넣으려면 제품 오른쪽의 [+ 세부정보]를 누르세요.</p>
     <div class="pstat">${stat}</div>${list}
     <input type="file" accept=".xlsx" class="pfile" id="pFile">
     <div class="err" id="pErr"></div>
@@ -620,7 +776,7 @@ async function privModal(st){
 $('#btnPriv').onclick=()=>privModal();
 $('#btnAccount').onclick=accountModal;
 $('#btnQuit').onclick=async()=>{if(!confirm('프로그램을 종료할까요?'))return;try{await api('/api/quit',{})}catch(e){}document.body.innerHTML='<div class="empty" style="padding-top:120px"><b>프로그램을 종료했어요</b>이 창은 닫으셔도 돼요.</div>'};
-$('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!$('#modalBox .spin'))closeModal()});
+$('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!$('#modalBox .spin')&&!$('#dText')&&!$('#cDrop'))closeModal()});
 
 renderBasket();load().then(poll);
 </script>

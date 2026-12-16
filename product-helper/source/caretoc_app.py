@@ -38,6 +38,10 @@ ICON_PNG = os.path.join(RES_DIR, "assets", "icon.png")
 ICON_ICO = os.path.join(RES_DIR, "assets", "icon.ico")
 LOG_PATH = os.path.join(DATA_DIR, "app.log")
 APP_TITLE = "제품 정리 도우미"
+VERSION = "1.1.0"
+# 새 버전 확인: 공개 저장소의 버전 파일만 읽음 (보내는 정보 없음)
+VERSION_URL = "https://raw.githubusercontent.com/dran12767-hue/labswisenet/main/product-helper/version.json"
+DOWNLOAD_URL = "https://dran12767-hue.github.io/labswisenet/"
 
 DEFAULT_CONFIG = """; 케어톡 어드민 로그인 정보
 ; 아래 = 뒤에 아이디와 비밀번호를 직접 입력하고 저장하세요. (따옴표 없이)
@@ -273,6 +277,30 @@ def summarize(list_item, detail):
     }
 
 
+CHANGES_PATH = os.path.join(DATA_DIR, "changes.json")
+
+
+def save_changes(old, new):
+    """지난번과 달라진 제품 (새 제품·가격·판매상태·없어진 제품)"""
+    out = []
+    won = lambda v: f"{v:,}원" if isinstance(v, (int, float)) else "없음"
+    for pid, v in new.items():
+        li = v["list"]
+        if pid not in old:
+            out.append({"id": pid, "name": li.get("name"), "text": "새 제품"})
+            continue
+        o, t = old[pid]["list"], []
+        if o.get("base_price") != li.get("base_price"):
+            t.append(f"가격 {won(o.get('base_price'))} → {won(li.get('base_price'))}")
+        if bool(o.get("is_display")) != bool(li.get("is_display")):
+            t.append("판매중지 → 판매중" if li.get("is_display") else "판매중 → 판매중지")
+        if t:
+            out.append({"id": pid, "name": li.get("name"), "text": ", ".join(t)})
+    out += [{"id": pid, "name": v["list"].get("name"), "text": "사이트에서 없어짐"} for pid, v in old.items() if pid not in new]
+    if out:
+        write_json(CHANGES_PATH, {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "items": out})
+
+
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
@@ -337,10 +365,18 @@ class Store:
 
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 list(ex.map(fetch, lst))
+            if not new_items:
+                raise ApiError("서버에서 받은 제품이 없어요. 예전 정보를 그대로 둘게요.")
             with self.lock:
+                old = self.items
+                for pid, v in new_items.items():
+                    if v["detail"] is None and pid in old:
+                        v["detail"] = old[pid].get("detail")      # 상세를 못 받은 제품은 예전 상세 유지
                 self.items = new_items
                 self.updated = datetime.now().strftime("%Y-%m-%d %H:%M")
             self.save_cache()
+            if old:
+                save_changes(old, new_items)
             log(f"새로고침 완료: {total}개")
         except Exception as e:
             self.error = str(e)
@@ -353,6 +389,7 @@ class Store:
             items = list(self.items.values())
         out = [summarize(v["list"], v.get("detail")) for v in items]
         pm = priv.by_pid()
+        mine = read_details()
         refs = nutrient_refs(items)
         for s in out:
             e = self.items.get(s["id"])
@@ -364,6 +401,7 @@ class Store:
             if extra:
                 s["ingredient_keywords"] = s["ingredient_keywords"] + extra
                 s["has_private"] = True
+            s["mine"] = str(s["id"]) in mine
         out.sort(key=lambda x: x["id"] or 0)
         return out
 
@@ -521,6 +559,58 @@ def match_items(d, private, refs):
     return out
 
 
+# 화면에서 제품마다 직접 적은 세부정보 {제품 ID: 글}. 엑셀을 다시 불러오거나 지워도 남도록 따로 저장
+DETAILS_PATH = os.path.join(DATA_DIR, "my_details.json")
+DETAILS_LOCK = threading.Lock()
+
+
+def read_details():
+    try:
+        with open(DETAILS_PATH, encoding="utf-8") as f:
+            return {str(k): str(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def detail_info(pid):
+    """직접 추가 창에 보여줄 내용: 이미 있는 성분과 사용자가 적은 글"""
+    e = store.items.get(int(pid))
+    if not e:
+        raise ApiError("제품을 찾지 못했어요.")
+    ir = build_rows(e, True, priv.by_pid(manual=False).get(int(pid)))[1]
+    line = lambda x: f"{x['성분명']} {x['함량'] if x['함량'] is not None else ''}{x['단위'] or ''}".strip()
+    return {"id": int(pid), "name": e["list"].get("name") or "", "mine": read_details().get(str(int(pid)), ""),
+            "hidden": [line(x) for x in ir if x["구분"] == "세부정보"], "shown": [line(x) for x in ir if x["구분"] != "세부정보"]}
+
+
+def write_detail(pid, text):
+    text = str(text or "").strip()
+    if len(text) > 4000:
+        raise ApiError("내용이 너무 길어요. 4,000자 안으로 적어주세요.")
+    info = detail_info(pid)
+    have = {_ing_key(x): x for x in info["hidden"] + info["shown"]}
+    seen = set()
+    for it in split_private(text):
+        k = _ing_key(it)
+        if k in have:
+            raise ApiError(f"이미 있는 성분이에요: {have[k]}")
+        if k in seen:
+            raise ApiError(f"같은 성분을 두 번 적었어요: {it}")
+        seen.add(k)
+    with DETAILS_LOCK:
+        d = read_details()
+        if seen:
+            d[str(int(pid))] = text
+        else:
+            d.pop(str(int(pid)), None)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = DETAILS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, DETAILS_PATH)
+    return detail_info(pid)
+
+
 class PrivateStore:
     def __init__(self):
         self.lock = threading.Lock()
@@ -539,7 +629,7 @@ class PrivateStore:
             json.dump(self.data, f, ensure_ascii=False)
         os.replace(tmp, PRIV_PATH)
 
-    def by_pid(self):
+    def by_pid(self, manual=True):
         m = {}
         for r in self.data.get("rows") or []:
             if r.get("pid"):
@@ -547,6 +637,10 @@ class PrivateStore:
                     m.setdefault(int(r["pid"]), [])
                     if it not in m[int(r["pid"])]:
                         m[int(r["pid"])].append(it)
+        if manual:
+            for pid, text in read_details().items():
+                cur = m.setdefault(int(pid), [])
+                cur.extend(x for x in split_private(text) if x not in cur)
         return m
 
     @staticmethod
@@ -838,20 +932,70 @@ def build_rows(entry, show_hidden=False, private=None):
 
 
 # ---------------------------------------------------------------- 엑셀 (회사 '전체 통합본' 양식)
-def _months(package, d):
-    """용량과 용법으로 개월수 계산 (예: 120캡슐, 하루 2캡슐 → 2개월)"""
-    m = re.search(r"\((\d+개월)\)", package or "")
-    if m:
-        return m.group(1)
+def _days(package, d):
+    """용량과 용법으로 며칠분인지 계산"""
     try:
         per = float(d.get("guide_per_day")) * float(d.get("guide_per_once"))
     except (TypeError, ValueError):
         return None
     n = re.findall(r"(\d[\d,]*)\s*(?:캡슐|정|포|츄어블|개|스틱|병|앰플|구미|젤리)", package or "")
-    if not n or per <= 0:
+    return float(n[-1].replace(",", "")) / per if n and per > 0 else None
+
+
+def _months(package, d):
+    """용량과 용법으로 개월수 계산 (예: 120캡슐, 하루 2캡슐 → 2개월)"""
+    m = re.search(r"\((\d+개월)\)", package or "")
+    if m:
+        return m.group(1)
+    days = _days(package, d)
+    if days is None:
         return None
-    days = float(n[-1].replace(",", "")) / per
     return f"{round(days / 30)}개월" if days >= 28 else (f"{round(days)}일" if days >= 1 else None)
+
+
+def compare_info(e, f, ir):
+    """비교표 한 제품분. f: form_rows 의 한 줄, ir: 성분 줄"""
+    li, d = e["list"], e.get("detail") or {}
+    ings, seen = [], set()
+    for x in ir:
+        name, amt, unit = str(x.get("성분명") or "").lstrip("└ ").strip(), x.get("함량"), x.get("단위") or ""
+        if amt is None:                          # 엑셀·직접 추가 성분은 '베르베린 200mg'처럼 한 줄
+            m = re.search(r"([\d,]*\d(?:\.\d+)?)\s*(mg|mcg|μg|ug|g|iu|억|cfu)", name, re.I)
+            if m and m.start():
+                amt, unit, name = num_or_none(m.group(1)), name[m.start(2):].strip(), name[:m.start()].strip(" :")
+        k = _ing_key(name)
+        if not name or k in seen:
+            continue
+        seen.add(k)
+        u = {"μg": 1e-3, "mg": 1, "g": 1e3}.get(_unit(re.sub(r"\s*\(.*", "", unit)))
+        base = None
+        if isinstance(amt, (int, float)):
+            base = amt * u if u else (amt if unit.upper() == "CFU" else None)
+        shown = f"{amt:,}{unit}" if isinstance(amt, (int, float)) else (f"{amt}{unit}" if amt else "")
+        if unit.upper() == "CFU" and isinstance(amt, (int, float)) and amt >= 1e8:
+            shown = f"{amt / 1e8:g}억 CFU"
+        ings.append({"key": k, "name": name, "amt": shown, "base": base, "pct": x.get("기준치 대비(%)")})
+    # '비타민C'와 '비타민C (아스코르브산)'을 같은 줄로. K1·K2처럼 숫자로 종류가 갈리거나 한 제품에 여럿이면 따로 둠
+    core = lambda g: g["key"] if re.search(r"\([^)]*\d[^)]*\)", g["name"]) else _ing_key(re.sub(r"\([^)]*\)", "", g["name"])) or g["key"]
+    with_amt = [core(g) for g in ings if g["amt"]]
+    ings = [g for g in ings if g["amt"] or core(g) not in with_amt]
+    uniq = []
+    for g in ings:                               # 사이트와 엑셀에 같은 성분·같은 함량이 있으면 하나만
+        if not any(g["base"] and o["base"] == g["base"] and core(o) == core(g) for o in uniq):
+            uniq.append(g)
+    ings = uniq
+    cores = [core(g) for g in ings]
+    for g, k in zip(ings, cores):
+        if cores.count(k) == 1:
+            g["key"] = k
+    cost = None
+    price, days = li.get("base_price"), _days(li.get("product_package"), d)
+    # 여러 개 묶음이거나 개월수가 계산과 다르면 하루 비용을 내지 않음
+    if price and days and days >= 1 and f["개월수"] == _months(li.get("product_package"), d) \
+            and not re.search(r"\d\s*(ea|세트|박스)|세트|\+", f"{li.get('name')} {li.get('product_package')}", re.I):
+        cost = round(price / days / 10) * 10
+    return {"name": f["제품명"], "brand": f["브랜드"], "price": price, "pkg": f["용량"], "use": f["용법"], "months": f["개월수"],
+            "day_cost": cost, "ings": ings}
 
 
 def form_rows(entries, show_hidden=False):
@@ -860,12 +1004,12 @@ def form_rows(entries, show_hidden=False):
     for x in priv.data.get("rows") or []:
         if x.get("pid"):
             linked.setdefault(int(x["pid"]), x)
-    out = []
+    out, mine = [], read_details() if show_hidden else {}
     for e in entries:
         li, d = e["list"], e.get("detail") or {}
         pid = li.get("product_id")
         x = linked.get(pid) or {}
-        r, ir, imgs, _ = build_rows(e, show_hidden, None)
+        r, ir, imgs, _ = build_rows(e, show_hidden, split_private(mine.get(str(pid))))
         names = [ln for ln in r["주요 성분"].split("\n") if ln]
         text = (", " if len(names) > 6 else "\n").join(names)
         if show_hidden and x.get("text"):
@@ -966,11 +1110,115 @@ def write_form_xlsx(path, rows, thumbs, show_doc_price=False):
     wb.save(path)
 
 
+FORMATS = ("excel", "leaflet", "brochure", "catalog", "compare")
+
+# ---------------------------------------------------------------- 담당자 연락처·명함 (이 PC에만 저장)
+CONTACT_PATH = os.path.join(DATA_DIR, "contact.json")
+CARD_PATH = os.path.join(DATA_DIR, "contact_card.png")
+CONTACT_KEYS = ("name", "title", "phone", "email", "company")
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, v):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(v, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def read_contact():
+    j = read_json(CONTACT_PATH, {})
+    r = {k: str(j.get(k) or "") for k in CONTACT_KEYS}
+    r["card"] = os.path.exists(CARD_PATH)
+    return r
+
+
+def write_contact(b):
+    write_json(CONTACT_PATH, {k: str(b.get(k) or "").strip()[:60] for k in CONTACT_KEYS})
+    return read_contact()
+
+
+def save_card(raw):
+    from PIL import Image, ImageOps
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+        im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
+    except Exception:
+        raise ApiError("이미지 파일을 읽지 못했어요. JPG나 PNG 파일을 넣어주세요.")
+    im.thumbnail((1600, 1600))
+    os.makedirs(DATA_DIR, exist_ok=True)
+    im.save(CARD_PATH + ".tmp", "PNG")
+    os.replace(CARD_PATH + ".tmp", CARD_PATH)
+    return read_contact()
+
+
+def doc_contact(b):
+    """요청에서 문서에 넣을 연락처를 만듦. 꺼져 있으면 거래처 이름만"""
+    customer = str(b.get("customer") or "").strip()[:40]
+    c = read_contact() if b.get("contact") else {}
+    c["customer"] = customer
+    return c if any(c.values()) else None
+
+
+def check_export(ids, formats, show_hidden, show_doc_price, use_contact):
+    """내보내기 전 점검. level: stop(만들 수 없음) / warn(밖으로 나가면 곤란) / info"""
+    with store.lock:
+        entries = [store.items[i] for i in ids if i in store.items]
+    if not entries:
+        raise ApiError("선택한 제품이 없습니다.")
+    out = []
+    add = lambda level, text, names=(): out.append({"level": level, "text": text, "names": [str(n) for n in names]})
+    nm = lambda e: e["list"].get("name") or ""
+    if "compare" in formats and len(entries) < 2:
+        add("stop", "제품 비교표는 제품을 2개 이상 담아야 만들 수 있어요.")
+    if show_hidden:
+        pm = priv.by_pid()
+        hid = [nm(e) for e in entries if any(x["구분"] == "세부정보" for x in build_rows(e, True, pm.get(e["list"].get("product_id")))[1])]
+        if hid:
+            add("warn", f"평소에 표기하지 않는 세부정보가 {len(hid)}개 제품에 들어가요.", hid)
+    if show_doc_price and "excel" in formats:
+        n = [x["제품명"] for x in form_rows(entries) if x["의사전용몰 가격 (개당)"]]
+        if n:
+            add("warn", f"의사전용몰 가격이 {len(n)}개 제품에 들어가요.", n)
+    off = [nm(e) for e in entries if not e["list"].get("is_display")]
+    if off:
+        add("warn", f"판매중지된 제품이 {len(off)}개 있어요.", off)
+    rows = form_rows(entries, show_hidden)
+    for label, test in (("성분 칸이 비어 있는", lambda x: not str(x["성분"] or "").strip()), ("판매가가 없는", lambda x: not x["판매가"]),
+                        ("사진이 없는", lambda x: not x["img"])):
+        n = [x["제품명"] for x in rows if test(x)]
+        if n:
+            add("info", f"{label} 제품이 {len(n)}개 있어요." + (" [세부정보도 넣기]가 꺼져 있으면 비어 보일 수 있어요." if label[0] == "성" and not show_hidden else ""), n)
+    c = read_contact()
+    if use_contact and any(f != "excel" for f in formats) and not any(c.values()):
+        add("info", "담당자 연락처가 비어 있어요. 위쪽 [담당자 명함]에서 넣을 수 있어요.")
+    age = data_age_hours()
+    if age is not None and age >= 24:
+        add("info", f"제품 정보를 {int(age // 24)}일 전에 불러왔어요. 가격이 바뀌었을 수 있어요.")
+    return out
+
+
+def data_age_hours():
+    try:
+        return (datetime.now() - datetime.strptime(store.updated, "%Y-%m-%d %H:%M")).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return None
+
+
 def export(ids, with_photos=True, formats=("excel",), title="제품 안내", show_price=True, show_hidden=False,
-           show_doc_price=False):
+           show_doc_price=False, contact=None):
     import shutil
     import docs_export
-    formats = [f for f in formats if f in ("excel", "leaflet", "brochure", "catalog")] or ["excel"]
+    formats = [f for f in formats if f in FORMATS] or ["excel"]
     title = (title or "").strip() or "제품 안내"
     from PIL import Image
 
@@ -978,6 +1226,8 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
         entries = [store.items[i] for i in ids if i in store.items]
     if not entries:
         raise ApiError("선택한 제품이 없습니다.")
+    if "compare" in formats and len(entries) < 2:
+        raise ApiError("제품 비교표는 제품을 2개 이상 담아야 만들 수 있어요.")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = os.path.join(OUTPUT_DIR, f"제품정리_{stamp}")
@@ -1034,7 +1284,7 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
     base_name = stamp
 
     # 리플렛 / 브로셔 / 카탈로그 (PDF)
-    doc_kinds = [k for k in ("leaflet", "brochure", "catalog") if k in formats]
+    doc_kinds = [k for k in FORMATS if k in formats and k != "excel"]
     if doc_kinds:
         img_dir = os.path.join(out_dir, "_doc_images")
         os.makedirs(img_dir, exist_ok=True)
@@ -1052,9 +1302,17 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
                 except Exception as ex:
                     log("문서 이미지 실패", r["제품ID"], ex)
             doc_products.append({"row": r, "img": rel, "ings": per_ings.get(r["제품ID"])})
+        if "compare" in doc_kinds:
+            forms = {x["pid"]: x for x in form_rows(entries, show_hidden)}
+            for e, p in zip(entries, doc_products):
+                p["cmp"] = compare_info(e, forms[e["list"].get("product_id")], p["ings"] or [])
+        card_src = None
+        if contact and contact.get("card"):
+            shutil.copy(CARD_PATH, os.path.join(img_dir, "card.png"))
+            card_src = "_doc_images/card.png"
         all_pdf = True
         for k in doc_kinds:
-            path, is_pdf = docs_export.make_doc(k, doc_products, out_dir, base_name, title, show_price)
+            path, is_pdf = docs_export.make_doc(k, doc_products, out_dir, base_name, title, show_price, contact, card_src)
             files.append(path)
             all_pdf = all_pdf and is_pdf
             if is_pdf:
@@ -1076,10 +1334,213 @@ def export(ids, with_photos=True, formats=("excel",), title="제품 안내", sho
     return {"folder": out_dir, "files": files, "count": len(rows), "photos": len(img_jobs) if with_photos else 0}
 
 
+# ---------------------------------------------------------------- 설정 (자동 갱신·공유 폴더)
+SETTINGS_PATH = os.path.join(DATA_DIR, "app_settings.json")
+TEAM_LAST_PATH = os.path.join(DATA_DIR, "team_last.json")
+TEAM_FILE = "제품정리_팀설정.json"
+AUTO_HOURS = 6
+TEAM_LOCK = threading.Lock()
+WIN = None                          # 프로그램 창 (폴더 고르기에 사용)
+UPDATE = {"latest": None, "notes": ""}
+TEAM_STATE = {"error": None, "rev": 0}
+
+
+def read_settings():
+    j = read_json(SETTINGS_PATH, {})
+    return {"auto": j.get("auto", True) is not False, "team_dir": str(j.get("team_dir") or "")}
+
+
+def settings_info():
+    last = read_json(TEAM_LAST_PATH, {})
+    return dict(read_settings(), version=VERSION, hours=AUTO_HOURS, latest=UPDATE["latest"], team_at=last.get("at"),
+                team_by=last.get("by"), team_error=TEAM_STATE["error"], can_pick=WIN is not None)
+
+
+def write_settings(b):
+    j = read_settings()
+    if "auto" in b:
+        j["auto"] = bool(b["auto"])
+    if "team_dir" in b:
+        d = str(b["team_dir"] or "").strip().strip('"')
+        if d and not os.path.isdir(d):
+            raise ApiError("폴더를 찾을 수 없어요. 주소를 다시 확인해주세요.")
+        j["team_dir"] = d
+        TEAM_STATE["error"] = None
+    write_json(SETTINGS_PATH, j)
+    return settings_info()
+
+
+# ---- 팀 설정: 검색 기준, 직접 추가한 제품, 세부정보(엑셀·직접 추가). 로그인 정보·서버 주소·연락처는 넣지 않음
+def team_bundle():
+    r = read_rules()
+    return {"app": "caretoc-helper", "kind": "team", "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "by": read_contact()["name"],
+            "rules": {"pct": r["pct"], "add": r["add"]}, "details": read_details(), "private": priv.data}
+
+
+def clean_team(j):
+    """받은 파일이 올바른지 확인하고 필요한 값만 남김"""
+    bad = ApiError("팀 설정 파일이 아니거나 파일이 손상됐어요.")
+    if not isinstance(j, dict) or j.get("app") != "caretoc-helper" or j.get("kind") != "team" or not j.get("at"):
+        raise bad
+    try:
+        rules, pv = j.get("rules") or {}, j.get("private") or {}
+        rows = []
+        for r in pv.get("rows") or []:
+            x = {k: (str(r[k]) if r.get(k) is not None else None) for k in ("sheet", "brand", "name", "pkg", "text", "form", "usage", "months")}
+            x.update(row=int(r["row"]), pid=int(r["pid"]) if r.get("pid") else None, auto=bool(r.get("auto")),
+                     checked=bool(r.get("checked")), doc_price=num_or_none(r.get("doc_price")),
+                     cands=[{"id": int(q["id"]), "name": str(q["name"]), "score": float(q.get("score") or 0)} for q in r.get("cands") or []])
+            rows.append(x)
+        pct = num_or_none(rules.get("pct")) or STD_PCT
+        return {"app": "caretoc-helper", "kind": "team", "at": str(j["at"])[:19], "by": str(j.get("by") or "")[:60],
+                "rules": {"pct": pct if 1 <= pct <= 1000 else STD_PCT,
+                          "add": {str(k): sorted({int(i) for i in v}) for k, v in (rules.get("add") or {}).items()}},
+                "details": {str(int(k)): str(v)[:4000] for k, v in (j.get("details") or {}).items()},
+                "private": {"source": pv.get("source") and str(pv["source"]), "imported": pv.get("imported") and str(pv["imported"]),
+                            "rows": rows}}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise bad
+
+
+def apply_team(new):
+    """팀 설정을 합침. 이 PC에서 직접 바꾼 내용은 덮어쓰지 않고, 팀에서 지운 내용은 여기서도 지움"""
+    with TEAM_LOCK:
+        new = clean_team(new)
+        prev = read_json(TEAM_LAST_PATH, {})
+        pd, pr = prev.get("details") or {}, prev.get("rules") or {}
+        with DETAILS_LOCK:
+            cur = read_details()
+            for k in set(pd) | set(new["details"]):
+                if cur.get(k) == pd.get(k):              # 여기서 손대지 않은 항목만 팀 내용으로
+                    if k in new["details"]:
+                        cur[k] = new["details"][k]
+                    else:
+                        cur.pop(k, None)
+            write_json(DETAILS_PATH, cur)
+        with RULES_LOCK:
+            r = read_rules()
+            if r["pct"] in (STD_PCT, pr.get("pct")):
+                r["pct"] = new["rules"]["pct"]
+            padd, nadd, add = pr.get("add") or {}, new["rules"]["add"], {}
+            for t in set(r["add"]) | set(nadd):
+                mine, was, team = (set(x.get(t, [])) for x in (r["add"], padd, nadd))
+                ids = (mine - (was - team)) | (team - (was - mine))
+                if ids:
+                    add[t] = sorted(ids)
+            write_json(RULES_PATH, {"pct": r["pct"], "add": add})
+        with priv.lock:
+            mine, theirs, before = priv.data, new["private"], prev.get("private") or {}
+            newer = (mine.get("rows") and mine.get("imported") != before.get("imported")
+                     and str(mine.get("imported") or "") > str(theirs.get("imported") or ""))
+            if theirs["rows"] and not newer:
+                if mine.get("imported") == theirs["imported"]:      # 같은 엑셀이면 여기서 직접 이어둔 제품은 유지
+                    was = {r["row"]: (r.get("pid"), r.get("checked")) for r in before.get("rows") or []}
+                    own = {r["row"]: r for r in mine.get("rows") or []}
+                    for r in theirs["rows"]:
+                        m = own.get(r["row"])
+                        if m and m.get("checked") and was.get(r["row"], (None, False)) != (m.get("pid"), m.get("checked")):
+                            r.update(pid=m.get("pid"), auto=m.get("auto"), checked=True)
+                priv.data = theirs
+                priv.save()
+        write_json(TEAM_LAST_PATH, new)
+        TEAM_STATE["rev"] += 1
+        log(f"팀 설정 적용: {new['at']}")
+
+
+def team_path():
+    d = read_settings()["team_dir"]
+    return os.path.join(d, TEAM_FILE) if d else None
+
+
+def team_pull():
+    """공유 폴더에 새 설정이 있으면 받음. 받았으면 True"""
+    p = team_path()
+    if not p:
+        return False
+    try:
+        if not os.path.isdir(os.path.dirname(p)):
+            raise ApiError("공유 폴더에 연결할 수 없어요.")
+        if not os.path.exists(p):
+            TEAM_STATE["error"] = None
+            return False
+        with open(p, encoding="utf-8") as f:
+            j = json.load(f)
+        if isinstance(j, dict) and j.get("at") == read_json(TEAM_LAST_PATH, {}).get("at"):
+            TEAM_STATE["error"] = None
+            return False
+        apply_team(j)
+        TEAM_STATE["error"] = None
+        return True
+    except ApiError as e:
+        TEAM_STATE["error"] = str(e)
+    except (OSError, ValueError) as e:
+        TEAM_STATE["error"] = "공유 폴더의 팀 설정 파일을 읽지 못했어요."
+        log("팀 설정 읽기 실패", e)
+    return False
+
+
+def team_push():
+    p = team_path()
+    if not p:
+        raise ApiError("먼저 공유 폴더를 골라주세요.")
+    team_pull()                                  # 다른 사람이 올린 내용을 먼저 합친 뒤 올림
+    if TEAM_STATE["error"]:
+        raise ApiError(TEAM_STATE["error"])
+    b = clean_team(team_bundle())
+    try:
+        write_json(p, b)
+    except OSError:
+        raise ApiError("공유 폴더에 저장하지 못했어요. 쓰기 권한이 있는지 확인해주세요.")
+    write_json(TEAM_LAST_PATH, b)
+    log(f"팀 설정 올림: {b['at']}")
+    return settings_info()
+
+
+def check_update():
+    try:
+        req = urllib.request.Request(VERSION_URL, headers={"User-Agent": "ProductHelper"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            j = json.loads(r.read(20000).decode("utf-8"))
+        v = str(j.get("version") or "")
+        ver = lambda t: tuple(int(x) for x in t.split("."))
+        if re.fullmatch(r"\d+(\.\d+){1,3}", v) and ver(v) > ver(VERSION):
+            UPDATE.update(latest=v, notes=str(j.get("notes") or "")[:300])
+        else:
+            UPDATE.update(latest=None, notes="")
+        return True
+    except Exception as e:
+        log("새 버전 확인 실패", e)
+        return False
+
+
+def background():
+    """10분마다: 팀 설정 받기, 오래된 제품 정보 갱신. 6시간마다: 새 버전 확인"""
+    next_try, next_update = 0, 0
+    time.sleep(2)
+    while True:
+        try:
+            team_pull()
+            now = time.time()
+            if now >= next_update:
+                next_update = now + (6 * 3600 if check_update() else 1800)
+            uid, pw, _, _ = read_config()
+            age = data_age_hours()
+            login_bad = str(store.error or "").startswith("로그인 실패")       # 틀린 비밀번호로 계속 시도하지 않음
+            if ((read_settings()["auto"] or not store.items) and uid and pw and read_api_url() and not store.loading
+                    and not login_bad and now >= next_try and (age is None or age >= AUTO_HOURS)):
+                next_try = now + 3600
+                log("자동 갱신 시작")
+                store.refresh_async()
+        except Exception:
+            log("백그라운드 오류", traceback.format_exc())
+        time.sleep(600)
+
+
+UI_STATE = {"preview": False}      # 미리보기 창이 열려 있는지
 PREVIEWS = {}
 
 
-def make_preview(ids, kind, title, show_price, show_hidden=False, show_doc_price=False):
+def make_preview(ids, kind, title, show_price, show_hidden=False, show_doc_price=False, contact=None):
     import docs_export
     title = (title or "").strip() or "제품 안내"
     with store.lock:
@@ -1095,7 +1556,14 @@ def make_preview(ids, kind, title, show_price, show_hidden=False, show_doc_price
     if kind == "excel":
         html_ = docs_export.excel_preview_html(form_rows(entries, show_hidden), show_doc_price)
     elif kind in docs_export.DOC_KINDS:
-        html_ = docs_export.preview_html(kind, prods, title, show_price)
+        if kind == "compare":
+            if len(entries) < 2:
+                raise ApiError("제품 비교표는 제품을 2개 이상 담아야 만들 수 있어요.")
+            forms = {x["pid"]: x for x in form_rows(entries, show_hidden)}
+            for e, p in zip(entries, prods):
+                p["cmp"] = compare_info(e, forms[e["list"].get("product_id")], p["ings"])
+        card = f"/card.png?v={int(os.path.getmtime(CARD_PATH))}" if contact and contact.get("card") else None
+        html_ = docs_export.preview_html(kind, prods, title, show_price, contact, card)
     else:
         raise ApiError("알 수 없는 형식입니다.")
     PREVIEWS.clear()
@@ -1137,10 +1605,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {})
         if p == "/api/status":
             uid, pw, _, _ = read_config()
+            ch = read_json(CHANGES_PATH, {})
             return self._send(200, {
                 "loading": store.loading, "progress": store.progress, "error": store.error,
                 "updated": store.updated, "count": len(store.items),
                 "configured": bool(uid and pw and read_api_url()),
+                "changes": {"at": ch.get("at"), "count": len(ch.get("items") or [])},
+                "update": UPDATE["latest"] and dict(UPDATE), "team_rev": TEAM_STATE["rev"],
             })
         if p == "/preview":
             key = (parse_qs(urlparse(self.path).query).get("k") or [""])[0]
@@ -1153,7 +1624,24 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/products":
             return self._send(200, store.summaries())
         if p == "/api/rules":
+            UI_STATE["preview"] = False            # 화면이 새로 열리면 초기화
             return self._send(200, read_rules())
+        if p == "/api/detail":
+            try:
+                return self._send(200, detail_info(int((parse_qs(urlparse(self.path).query).get("id") or ["0"])[0])))
+            except (ApiError, ValueError) as ex:
+                return self._send(400, {"error": str(ex)})
+        if p == "/api/changes":
+            return self._send(200, read_json(CHANGES_PATH, {}))
+        if p == "/api/contact":
+            return self._send(200, read_contact())
+        if p == "/api/settings":
+            return self._send(200, settings_info())
+        if p == "/card.png":
+            if os.path.exists(CARD_PATH):
+                with open(CARD_PATH, "rb") as f:
+                    return self._send(200, f.read(), "image/png")
+            return self._send(404, {})
         if p == "/api/private":
             return self._send(200, priv.state())
         if p == "/api/ping":
@@ -1171,7 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
                 ids = [int(x) for x in b.get("ids") or []]
                 res = export(ids, bool(b.get("photos", True)), b.get("formats") or ["excel"],
                              b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)),
-                                   bool(b.get("doc_price", False)))
+                                   bool(b.get("doc_price", False)), doc_contact(b))
                 return self._send(200, res)
             if p == "/api/private/import":
                 n = int(self.headers.get("Content-Length") or 0)
@@ -1181,17 +1669,73 @@ class Handler(BaseHTTPRequestHandler):
                 fname = (parse_qs(urlparse(self.path).query).get("name") or ["엑셀"])[0]
                 priv.import_xlsx(os.path.basename(fname), raw)
                 return self._send(200, priv.state())
+            if p in ("/api/contact/card", "/api/team/import"):
+                n = int(self.headers.get("Content-Length") or 0)
+                if not n or n > 30 * 1024 * 1024:
+                    return self._send(400, {"error": "파일이 비어 있거나 너무 커요."})
+                raw = self.rfile.read(n)
+                if p == "/api/contact/card":
+                    return self._send(200, save_card(raw))
+                try:
+                    j = json.loads(raw.decode("utf-8-sig"))
+                except ValueError:
+                    raise ApiError("팀 설정 파일이 아니거나 파일이 손상됐어요.")
+                apply_team(j)
+                return self._send(200, settings_info())
+            if p == "/api/contact/nocard":
+                if os.path.exists(CARD_PATH):
+                    os.remove(CARD_PATH)
+                return self._send(200, read_contact())
+            if p == "/api/contact":
+                return self._send(200, write_contact(self._body()))
+            if p == "/api/check":
+                b = self._body()
+                return self._send(200, check_export([int(x) for x in b.get("ids") or []], b.get("formats") or [], bool(b.get("hidden")),
+                                                    bool(b.get("doc_price")), bool(b.get("contact"))))
+            if p == "/api/settings":
+                return self._send(200, write_settings(self._body()))
+            if p == "/api/team/pick":
+                if WIN is None:
+                    raise ApiError("폴더 주소를 직접 적어주세요.")
+                import webview
+                got = WIN.create_file_dialog(webview.FOLDER_DIALOG)
+                return self._send(200, write_settings({"team_dir": got if isinstance(got, str) else got[0]}) if got else settings_info())
+            if p == "/api/team/push":
+                return self._send(200, team_push())
+            if p == "/api/team/pull":
+                got = team_pull()
+                if TEAM_STATE["error"]:
+                    raise ApiError(TEAM_STATE["error"])
+                return self._send(200, dict(settings_info(), got=got))
+            if p == "/api/team/file":
+                path = os.path.join(OUTPUT_DIR, "팀설정", TEAM_FILE)
+                write_json(path, clean_team(team_bundle()))
+                os.startfile(os.path.dirname(path))
+                return self._send(200, {"ok": True})
+            if p == "/api/update/check":
+                if not check_update():
+                    raise ApiError("새 버전을 확인하지 못했어요. 잠시 후 다시 해주세요.")
+                return self._send(200, settings_info())
+            if p == "/api/update/open":
+                webbrowser.open(DOWNLOAD_URL)
+                return self._send(200, {"ok": True})
             if p == "/api/private/link":
                 priv.link({str(k): v for k, v in (self._body().get("links") or {}).items()})
                 return self._send(200, priv.state())
             if p == "/api/rules":
                 return self._send(200, write_rules(self._body()))
+            if p == "/api/ui":
+                UI_STATE["preview"] = bool(self._body().get("preview"))
+                return self._send(200, {"ok": True})
+            if p == "/api/detail":
+                b = self._body()
+                return self._send(200, write_detail(int(b.get("id") or 0), b.get("text")))
             if p == "/api/private/clear":
                 priv.clear()
                 return self._send(200, priv.state())
             if p == "/api/open":
                 b = self._body()
-                target = b.get("path") or OUTPUT_DIR
+                target = BASE_DIR if b.get("path") == "." else b.get("path") or OUTPUT_DIR
                 target = os.path.abspath(target)
                 if not target.startswith(os.path.abspath(BASE_DIR)):
                     return self._send(400, {"error": "허용되지 않은 경로"})
@@ -1202,7 +1746,7 @@ class Handler(BaseHTTPRequestHandler):
                 b = self._body()
                 key = make_preview([int(x) for x in b.get("ids") or []], b.get("kind") or "",
                                    b.get("title") or "", bool(b.get("price", True)), bool(b.get("hidden", False)),
-                                   bool(b.get("doc_price", False)))
+                                   bool(b.get("doc_price", False)), doc_contact(b))
                 return self._send(200, {"url": f"/preview?k={key}"})
             if p == "/api/account":
                 b = self._body()
@@ -1259,7 +1803,37 @@ def msgbox(text):
         log(text)
 
 
+SHORTCUT_PATH = os.path.join(DATA_DIR, "shortcut.json")
+
+
+def make_shortcut(exe, desktop=None):
+    """바탕화면 바로가기를 만듦. 이 위치에서 한 번 만들었으면 다시 만들지 않음 (지운 바로가기가 되살아나지 않게)"""
+    import subprocess
+    import tempfile
+    if read_json(SHORTCUT_PATH, {}).get("exe") == exe:
+        return False
+    if os.path.normcase(exe).startswith(os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep):
+        return False                     # 압축을 풀지 않고 임시 폴더에서 연 경우
+    ps = ("$ErrorActionPreference='Stop'; $d=$env:PH_DESKTOP; if(-not $d){$d=[Environment]::GetFolderPath('Desktop')}; "
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d ($env:PH_NAME+'.lnk'))); "
+          "$s.TargetPath=$env:PH_EXE; $s.WorkingDirectory=(Split-Path -Parent $env:PH_EXE); $s.IconLocation=$env:PH_EXE+',0'; $s.Save()")
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=60,
+                           env=dict(os.environ, PH_EXE=exe, PH_NAME=APP_TITLE, PH_DESKTOP=desktop or ""),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode:
+            raise OSError(f"코드 {r.returncode}")
+        write_json(SHORTCUT_PATH, {"exe": exe})
+        log("바탕화면 바로가기를 만들었습니다")
+        return True
+    except Exception as e:
+        log("바로가기 만들기 실패", e)
+        return False
+
+
 def main():
+    global WIN
     _, _, port, _ = read_config()
     url = f"http://127.0.0.1:{port}/"
     if already_running(port):
@@ -1271,10 +1845,9 @@ def main():
         msgbox(f"{port} 포트를 사용할 수 없어요.\nconfig.ini 에서 port 값을 다른 숫자로 바꿔주세요.")
         return
     log("시작:", url)
-    if not store.items:
-        uid, pw, _, _ = read_config()
-        if uid and pw:
-            store.refresh_async()
+    if FROZEN:
+        threading.Thread(target=make_shortcut, args=(sys.executable,), daemon=True).start()
+    threading.Thread(target=background, daemon=True).start()      # 자동 갱신·팀 설정·새 버전 확인
 
     if "--server" in sys.argv:          # 창 없이 서버만 (테스트용)
         server.serve_forever()
@@ -1288,7 +1861,17 @@ def main():
         server_thread_wait()
         return
     try:
-        webview.create_window(APP_TITLE, url, width=1320, height=900, min_size=(900, 620))
+        win = webview.create_window(APP_TITLE, url, width=1320, height=900, min_size=(900, 620))
+
+        def on_closing():
+            # 미리보기가 열려 있으면 프로그램 대신 미리보기만 닫음 (한 번 더 누르면 종료)
+            if UI_STATE["preview"]:
+                UI_STATE["preview"] = False
+                threading.Thread(target=lambda: win.evaluate_js("closePv()"), daemon=True).start()
+                return False
+
+        win.events.closing += on_closing
+        WIN = win
         webview.start(private_mode=False, storage_path=os.path.join(DATA_DIR, "webview"),
                       icon=ICON_ICO if os.path.exists(ICON_ICO) else None)
     except Exception:

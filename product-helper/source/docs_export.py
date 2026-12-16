@@ -4,7 +4,11 @@ HTML로 디자인한 뒤 Windows에 기본 설치된 Microsoft Edge로 PDF 변�
 """
 import html
 import os
+import re
+import shutil
 import subprocess
+import tempfile
+import time
 from datetime import datetime
 
 E = lambda s: html.escape(str(s if s is not None else ""))
@@ -84,15 +88,30 @@ def html_to_pdf(html_path, pdf_path):
     if not edge:
         return False
     url = "file:///" + os.path.abspath(html_path).replace("\\", "/")
+    profile = tempfile.mkdtemp(prefix="edgepdf_")      # 켜져 있는 Edge와 섞이지 않게 따로 실행
     try:
         subprocess.run([edge, "--headless=new", "--disable-gpu", "--no-pdf-header-footer",
+                        f"--user-data-dir={profile}", "--no-first-run",
                         "--run-all-compositor-stages-before-draw", "--virtual-time-budget=10000",
                         f"--print-to-pdf={os.path.abspath(pdf_path)}", url],
                        timeout=180, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # Edge가 PDF를 다 쓰기 전에 먼저 끝났다고 알리는 경우가 있어, 파일이 완성될 때까지 기다림
+        last, end = -1, time.time() + 60
+        while time.time() < end:
+            size = os.path.getsize(pdf_path) if os.path.exists(pdf_path) else 0
+            if size and size == last:
+                with open(pdf_path, "rb") as f:
+                    f.seek(max(0, size - 1024))
+                    if b"%%EOF" in f.read():
+                        return True
+            last = size
+            time.sleep(0.4)
+        return False
     except Exception:
         return False
-    return os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 0
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def _img(src, cls="", style=""):
@@ -867,8 +886,124 @@ def catalog_spread_html(products, title, show_price):
     return _doc(title, css, "".join(out))
 
 
+# ================================================================== 제품 비교표 (가로)
+def compare_html(products, title, show_price):
+    per, max_ing = 4, 11
+    css = """
+    @page { size: A4 landscape; margin: 0; }
+    .sp { width: 297mm; height: 210mm; position: relative; overflow: hidden; page-break-after: always; padding: 12mm 12mm 0; background: #fff; }
+    .sp:last-child { page-break-after: auto; }
+    .ch { height: 24mm; } .ch h1 { font-size: 20pt; font-weight: 800; line-height: 1.2; color: #191F28; word-break: keep-all; max-width: 190mm; }
+    .ch .cust { margin-top: 1mm; } .ch p { font-size: 8.5pt; color: #8B95A1; font-weight: 600; margin-top: 1mm; }
+    table.cm { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
+    .cm td, .cm th { font-size: 8.2pt; text-align: center; padding: 1.35mm 2mm; border-bottom: .2mm solid #E5E8EB; color: #333D4B; line-height: 1.3; font-weight: 600;
+      overflow: hidden; word-break: keep-all; overflow-wrap: anywhere; }
+    .cm th { width: 34mm; text-align: left; color: #6B7684; font-weight: 700; background: #F7F9FC; }
+    .cm .hd td { border-bottom: .5mm solid #3182F6; vertical-align: bottom; padding-bottom: 2mm; } .cm .hd th { border-bottom: .5mm solid #3182F6; background: #fff; }
+    .cm .hd img { display: block; margin: 0 auto 1mm; height: 25mm; max-width: 40mm; object-fit: contain; } .cm .hd .br { font-size: 7.4pt; color: #8B95A1; }
+    .cm .hd .nm { font-size: 9.6pt; font-weight: 800; color: #191F28; max-height: 9mm; overflow: hidden; }
+    .cm .pr td { font-size: 10.5pt; font-weight: 800; color: #191F28; }
+    .cm .sec th { background: #EAF3FF; color: #3182F6; font-weight: 800; padding: 1.1mm 2mm; width: auto; }
+    .cm td small { color: #8B95A1; font-weight: 600; } .cm td.top { color: #1B64DA; font-weight: 800; } .cm td.no { color: #C5CCD4; }
+    .cm .etc td { font-size: 7pt; color: #6B7684; line-height: 1.35; }
+    .cf { position: absolute; left: 12mm; right: 12mm; bottom: 5mm; display: flex; justify-content: space-between; font-size: 7pt; color: #8B95A1; font-weight: 600; }
+    """
+    # 마지막 쪽에 제품이 하나만 남지 않도록 고르게 나눔 (5개 → 3+2)
+    cnt = -(-len(products) // per)
+    size, more = divmod(len(products), cnt)
+    pages, at = [], 0
+    for i in range(cnt):
+        n = size + (1 if i < more else 0)
+        pages.append(products[at:at + n])
+        at += n
+    out = []
+    for pn, ps in enumerate(pages, 1):
+        cs = [p["cmp"] for p in ps]
+        row = lambda label, vals, cls="": (f"<tr class='{cls}'><th>{E(label)}</th>" + "".join(f"<td>{E(v) if v else '-'}</td>" for v in vals) + "</tr>")
+        body = "<tr class='hd'><th></th>" + "".join(
+            f"<td>{_img(p.get('img'))}<div class='br'>{E(x['brand'])}</div><div class='nm'>{E(x['name'])}</div></td>" for p, x in zip(ps, cs)) + "</tr>"
+        won = lambda v, pre="": f"{pre}{int(v):,}원" if v else ""
+        if show_price:
+            body += row("판매가", [won(x["price"]) for x in cs], "pr")
+            if any(x["day_cost"] for x in cs):
+                body += row("하루 비용", [won(x["day_cost"], "약 ") for x in cs])
+        for label, k in (("용량", "pkg"), ("용법", "use"), ("개월수", "months")):
+            body += row(label, [x[k] for x in cs])
+        # 여러 제품에 함께 들어간 성분부터
+        order, names = {}, {}
+        for x in cs:
+            for g in x["ings"]:
+                order[g["key"]] = order.get(g["key"], 0) + 1
+                names.setdefault(g["key"], g["name"])
+        keys = sorted(order, key=lambda k: -order[k])
+        body += f"<tr class='sec'><th colspan='{len(cs) + 1}'>성분 함량</th></tr>"
+        for k in keys[:max_ing]:
+            got = [next((g for g in x["ings"] if g["key"] == k), None) for x in cs]
+            nums = [g["base"] for g in got if g and g["base"]]
+            top = max(nums) if len(nums) > 1 and max(nums) > min(nums) else None
+            body += f"<tr><th>{E(_clean(names[k], 26))}</th>"
+            for g in got:
+                if not g:
+                    body += "<td class='no'>–</td>"
+                    continue
+                pct = f" <small>{g['pct']:g}%</small>" if isinstance(g["pct"], (int, float)) else ""
+                body += f"<td class='{'top' if top and g['base'] == top else ''}'>{E(g['amt'] or '함유')}{pct}</td>"
+            body += "</tr>"
+        if not keys:
+            body += row("성분", ["등록된 정보 없음"] * len(cs))
+        if len(keys) > max_ing:
+            rest = set(keys[max_ing:])
+            cells = []
+            for x in cs:
+                a = [g["name"] for g in x["ings"] if g["key"] in rest]
+                cells.append(_clean(", ".join(a[:6]), 70) + (f" 외 {len(a) - 6}종" if len(a) > 6 else ""))
+            body += row("그 외 성분", cells, "etc")
+        out.append(f"<section class=\"sp\"><div class='ch'><h1>{E(title)}</h1><p>제품 비교표 · {datetime.now().strftime('%Y. %m. %d')}</p></div>"
+                   f"<table class='cm'>{body}</table><div class='cf'><span>성분 옆 %는 1일 영양성분 기준치 대비 비율이에요. 파란색은 함량이 가장 높은 제품이에요."
+                   f"{' 하루 비용은 판매가를 섭취 일수로 나눈 값이에요.' if show_price else ''}</span><span>{pn} / {len(pages)}</span></div></section>")
+    # 글이 길어 쪽을 넘치면 그 표만 줄임
+    fit = """<script>document.querySelectorAll('.sp').forEach(function(s){var t=s.querySelector('table'),f=s.querySelector('.cf');
+      for(var z=1;z>.6&&t.getBoundingClientRect().bottom>f.getBoundingClientRect().top-4;){z-=.03;t.style.zoom=z}})</script>"""
+    return _doc(title, css, "".join(out) + fit)
+
+
+# ================================================================== 담당자 연락처·명함
+def apply_contact(kind, html_, contact, card_src=None):
+    """contact: {name, title, phone, email, company, customer}. 모든 쪽 오른쪽 위에 연락처, 표지 위쪽에 명함"""
+    if not contact:
+        return html_
+    who = " ".join(x for x in (contact.get("company"), contact.get("name"), contact.get("title")) if x)
+    bits = [x for x in (who, contact.get("phone"), contact.get("email")) if x]
+    css = """
+    .ctc { position: absolute; top: 4mm; right: 6mm; z-index: 9; background: rgba(255,255,255,.94); color: #333D4B; border-radius: 10mm; padding: .9mm 3mm;
+      font-size: 7.4pt; font-weight: 700; white-space: nowrap; border: .2mm solid #E5E8EB; }
+    .ctc b { color: #3182F6; margin-right: 1.2mm; }
+    .cust { font-size: 12pt; font-weight: 800; margin: 2mm 0; }
+    .bcard { position: absolute; z-index: 8; display: flex; }
+    .bcard img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 1.6mm; box-shadow: 0 1.2mm 5mm rgba(0,30,80,.25); background: #fff; }
+    """
+    if card_src:
+        css += {
+            "leaflet": ".hero > .bcard{top:13mm;right:10mm;width:54mm;height:36mm;justify-content:flex-end;align-items:flex-start}"
+                       ".sp:first-child .hero h1{font-size:21pt;max-width:62mm}",
+            "brochure": ".front .bcard{top:11mm;left:0;right:0;height:30mm;justify-content:center}.front .tag{top:auto!important;bottom:11mm}"
+                        ".front .col{top:46mm!important}",
+            "catalog": ".front .bcard{top:11mm;left:16mm;right:16mm;height:30mm;justify-content:flex-start}.front .mos{top:46mm!important}",
+            "compare": ".bcard{top:11mm;right:12mm;width:44mm;height:23mm;justify-content:flex-end}.sp:first-child .ch h1{max-width:170mm}",
+        }.get(kind, "")
+        anchor = {"leaflet": '<div class="half hero">', "brochure": '<div class="half front">', "catalog": '<div class="half front">',
+                  "compare": '<section class="sp">'}.get(kind)
+        html_ = html_.replace(anchor, anchor + f"<div class='bcard'><img src='{E(card_src)}'></div>", 1)
+    if contact.get("customer"):
+        html_ = html_.replace("</h1>", f"</h1><div class='cust'>{E(contact['customer'])} 귀중</div>", 1)
+    if bits:
+        tag = f"<div class='ctc'><b>담당</b>{E(' · '.join(bits))}</div>"
+        html_ = re.sub(r"<section class=(['\"])sp\1>", lambda m: m.group(0) + tag, html_)
+    return html_.replace("</head>", f"<style>{css}</style></head>", 1)
+
+
 DOC_KINDS = {"leaflet": ("리플렛", leaflet_spread_html), "brochure": ("브로셔", brochure_spread_html),
-             "catalog": ("카탈로그", catalog_spread_html)}
+             "catalog": ("카탈로그", catalog_spread_html), "compare": ("제품비교표", compare_html)}
 
 
 PREVIEW_CSS = """
@@ -888,10 +1023,10 @@ addEventListener('load', fit); addEventListener('resize', fit);
 """
 
 
-def preview_html(kind, products, title, show_price):
+def preview_html(kind, products, title, show_price, contact=None, card_src=None):
     """앱 안 미리보기용 HTML (사진은 인터넷 주소 그대로 사용)"""
     _, maker = DOC_KINDS[kind]
-    return maker(products, title, show_price).replace("</head>", PREVIEW_CSS + "</head>", 1)
+    return apply_contact(kind, maker(products, title, show_price), contact, card_src).replace("</head>", PREVIEW_CSS + "</head>", 1)
 
 
 def excel_preview_html(rows, show_doc_price=False):
@@ -920,13 +1055,13 @@ def excel_preview_html(rows, show_doc_price=False):
             f"<table><tr>{head}</tr>{body}</table></body></html>")
 
 
-def make_doc(kind, products, out_dir, base_name, title, show_price):
+def make_doc(kind, products, out_dir, base_name, title, show_price, contact=None, card_src=None):
     """kind: 'leaflet' | 'brochure' | 'catalog'. PDF 경로(실패 시 HTML 경로)와 PDF 여부 반환"""
     label, maker = DOC_KINDS[kind]
     html_path = os.path.join(out_dir, f"{label}_{base_name}.html")
     pdf_path = os.path.join(out_dir, f"{label}_{base_name}.pdf")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(maker(products, title, show_price))
+        f.write(apply_contact(kind, maker(products, title, show_price), contact, card_src))
     if html_to_pdf(html_path, pdf_path):
         return pdf_path, True
     return html_path, False
