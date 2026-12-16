@@ -778,6 +778,13 @@ $('#btnAccount').onclick=accountModal;
 $('#btnQuit').onclick=async()=>{if(!confirm('프로그램을 종료할까요?'))return;try{await api('/api/quit',{})}catch(e){}document.body.innerHTML='<div class="empty" style="padding-top:120px"><b>프로그램을 종료했어요</b>이 창은 닫으셔도 돼요.</div>'};
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!$('#modalBox .spin')&&!$('#dText')&&!$('#cDrop'))closeModal()});
 
+// 화면이 열리고 닫힌 것을 알려서, 브라우저로 열린 경우에도 닫으면 프로그램이 끝나게 함
+const pageId=Math.random().toString(36).slice(2);
+const pageSay=open=>navigator.sendBeacon('/api/page',JSON.stringify({id:pageId,open}));
+pageSay(true);
+addEventListener('pagehide',()=>pageSay(false));
+addEventListener('pageshow',e=>{if(e.persisted)pageSay(true)});
+
 renderBasket();load().then(poll);
 </script>
 </body>

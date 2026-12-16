@@ -38,7 +38,7 @@ ICON_PNG = os.path.join(RES_DIR, "assets", "icon.png")
 ICON_ICO = os.path.join(RES_DIR, "assets", "icon.ico")
 LOG_PATH = os.path.join(DATA_DIR, "app.log")
 APP_TITLE = "제품 정리 도우미"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 # 새 버전 확인: 공개 저장소의 버전 파일만 읽음 (보내는 정보 없음)
 VERSION_URL = "https://raw.githubusercontent.com/dran12767-hue/labswisenet/main/product-helper/version.json"
 DOWNLOAD_URL = "https://dran12767-hue.github.io/labswisenet/"
@@ -1645,7 +1645,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/private":
             return self._send(200, priv.state())
         if p == "/api/ping":
-            return self._send(200, {"app": "caretoc-helper"})
+            return self._send(200, {"app": "caretoc-helper", "version": VERSION})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -1724,6 +1724,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, priv.state())
             if p == "/api/rules":
                 return self._send(200, write_rules(self._body()))
+            if p == "/api/page":             # 화면이 열리고 닫힌 것을 알려줌 (브라우저로 열렸을 때 종료용)
+                b = self._body()
+                page_event(str(b.get("id") or ""), bool(b.get("open")))
+                return self._send(200, {"ok": True})
+            if p == "/api/show":             # 이미 켜져 있는데 또 실행했을 때
+                show_again()
+                return self._send(200, {"ok": True})
             if p == "/api/ui":
                 UI_STATE["preview"] = bool(self._body().get("preview"))
                 return self._send(200, {"ok": True})
@@ -1795,12 +1802,85 @@ def already_running(port):
         return False
 
 
-def msgbox(text):
+def msgbox(text, ask=False):
+    """안내 창. ask=True 면 예/아니요를 묻고 '예'일 때 True"""
     try:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, text, APP_TITLE, 0x40)
+        return ctypes.windll.user32.MessageBoxW(None, text, APP_TITLE, 0x10000 | (0x24 if ask else 0x40)) == 6
     except Exception:
         log(text)
+        return False
+
+
+# ---- 프로그램 창을 못 띄우는 PC: Edge 를 프로그램처럼 생긴 창으로 열고, 그 창을 닫으면 종료
+PAGES = {"on": False, "open": set(), "empty": 0.0}
+PAGES_LOCK = threading.Lock()
+
+
+def page_event(pid, opened):
+    with PAGES_LOCK:
+        (PAGES["open"].add if opened else PAGES["open"].discard)(pid)
+        PAGES["empty"] = 0.0 if PAGES["open"] else time.time()
+
+
+def pages_closed(wait=6):
+    """열려 있던 화면이 모두 닫힌 지 wait 초가 지났는지 (새로고침은 바로 다시 열리므로 제외됨)"""
+    with PAGES_LOCK:
+        return bool(not PAGES["open"] and PAGES["empty"] and time.time() - PAGES["empty"] > wait)
+
+
+def open_page():
+    import subprocess
+    import docs_export
+    url = f"http://127.0.0.1:{read_config()[2]}/"
+    try:
+        subprocess.Popen([docs_export.find_edge(), f"--app={url}", "--window-size=1320,900"])
+    except Exception:
+        webbrowser.open(url)
+
+
+def browser_mode():
+    PAGES["on"] = True
+    open_page()
+    while not pages_closed():
+        time.sleep(1)
+    log("화면이 닫혀서 종료합니다")
+
+
+def show_again():
+    if PAGES["on"] or WIN is None:
+        return open_page()
+    WIN.restore()
+    WIN.show()
+    WIN.on_top = True                    # 다른 창 뒤에 있으면 앞으로 가져옴
+    WIN.on_top = False
+
+
+def post_local(port, path):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}", headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status == 200
+
+
+def hand_over(port):
+    """이미 켜져 있으면 그 화면을 보여줌. 새로 시작해도 되면 True"""
+    try:
+        if post_local(port, "/api/show"):
+            return False
+    except Exception:
+        pass                             # 1.1.0 이하는 이 기능이 없음
+    if not msgbox("제품 정리 도우미가 이미 켜져 있는데 화면을 불러올 수 없어요.\n켜져 있는 것을 끄고 새로 열까요?", ask=True):
+        return False
+    try:
+        post_local(port, "/api/quit")
+    except Exception:
+        pass
+    for _ in range(20):
+        if not already_running(port):
+            return True
+        time.sleep(0.3)
+    msgbox("켜져 있는 프로그램을 끄지 못했어요. 컴퓨터를 다시 시작한 뒤 열어주세요.")
+    return False
 
 
 SHORTCUT_PATH = os.path.join(DATA_DIR, "shortcut.json")
@@ -1812,7 +1892,8 @@ def make_shortcut(exe, desktop=None):
     import tempfile
     if read_json(SHORTCUT_PATH, {}).get("exe") == exe:
         return False
-    if os.path.normcase(exe).startswith(os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep):
+    temps = [tempfile.gettempdir(), os.path.expandvars(r"%LOCALAPPDATA%\Temp"), os.path.expandvars(r"%TEMP%")]
+    if any(os.path.normcase(os.path.realpath(exe)).startswith(os.path.normcase(os.path.realpath(t)) + os.sep) for t in temps):
         return False                     # 압축을 풀지 않고 임시 폴더에서 연 경우
     ps = ("$ErrorActionPreference='Stop'; $d=$env:PH_DESKTOP; if(-not $d){$d=[Environment]::GetFolderPath('Desktop')}; "
           "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d ($env:PH_NAME+'.lnk'))); "
@@ -1836,8 +1917,7 @@ def main():
     global WIN
     _, _, port, _ = read_config()
     url = f"http://127.0.0.1:{port}/"
-    if already_running(port):
-        msgbox("제품 정리 도우미가 이미 실행 중이에요.\n작업 표시줄에서 창을 찾아주세요.")
+    if already_running(port) and not hand_over(port):
         return
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -1857,9 +1937,7 @@ def main():
     try:
         import webview
     except ImportError:
-        webbrowser.open(url)            # 창 라이브러리가 없으면 브라우저로
-        server_thread_wait()
-        return
+        return browser_mode()           # 창 라이브러리가 없으면 브라우저로
     try:
         win = webview.create_window(APP_TITLE, url, width=1320, height=900, min_size=(900, 620))
 
@@ -1876,17 +1954,9 @@ def main():
                       icon=ICON_ICO if os.path.exists(ICON_ICO) else None)
     except Exception:
         log("창 열기 실패, 브라우저로 엽니다", traceback.format_exc())
-        webbrowser.open(url)
-        server_thread_wait()
+        WIN = None
+        browser_mode()
     os._exit(0)                          # 창을 닫으면 프로그램 종료
-
-
-def server_thread_wait():
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        pass
 
 
 if __name__ == "__main__":

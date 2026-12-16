@@ -24,6 +24,8 @@ if ($LASTEXITCODE) { throw "PyInstaller 실패" }
 foreach ($f in "config.ini", "사용방법.txt", "바탕화면_바로가기_만들기.ps1") {
     Copy-Item (Join-Path $src $f) (Join-Path $dist $name) -Force
 }
+# 인터넷에서 받은 파일이어도 프로그램 창이 열리게 하는 설정
+Copy-Item (Join-Path $src "assets\app.config") (Join-Path $dist "$name\$name.exe.config") -Force
 $zip = Join-Path $dist "Product-Helper.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $dist $name) -DestinationPath $zip
