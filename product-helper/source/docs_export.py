@@ -468,8 +468,7 @@ def brochure_spread_html(products, title, show_price):
             if names:
                 story.append(f"{_clean(r.get('브랜드'))}의 {_clean(r.get('제품명'))}은(는) "
                              f"{', '.join(names)}{' 등' if len(ings) > 3 else ''}을(를) 담은 {r.get('상품구분') or '제품'}입니다.")
-        if r.get("원재료"):
-            story.append("원재료 · " + _clean(r.get("원재료"), 150))
+        # 원재료 문구에는 부형제와 숨김 성분이 섞여 있어 문서에 넣지 않음
         if not story:
             story.append(f"{_clean(r.get('브랜드'))}의 {_clean(r.get('제품명'))}입니다.")
         import re as _re
