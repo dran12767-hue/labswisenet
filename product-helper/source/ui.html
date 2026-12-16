@@ -65,6 +65,10 @@
   .tags{display:flex;flex-wrap:wrap;gap:5px}
   .tag{font-size:12px;font-weight:600;padding:3px 8px;border-radius:6px;background:var(--bg);color:var(--t2)}
   .tag.ing{background:#F0FAF6;color:#0A8A55}
+.lvl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+.lvl button{border:0;background:#fff;color:var(--t2,#4E5968);font:inherit;font-size:14px;font-weight:600;padding:9px 14px;border-radius:12px;cursor:pointer}
+.lvl button.on{background:var(--blue);color:#fff}
+.lvl p{flex-basis:100%;margin:0 4px;font-size:13px;color:var(--t3)}
   .tag.hit{background:#FFF4E5;color:#E07A00}
   .tag.off{background:#FFEEEE;color:var(--red)}
   .tag.hid{background:#FFF4E6;color:#D9480F}
@@ -224,6 +228,7 @@
           <button class="link" id="unselAll" style="color:var(--t3)">검색결과 선택 해제</button>
         </span>
       </div>
+      <div class="lvl" id="lvl" style="display:none"></div>
       <div class="list" id="list"></div>
     </main>
 
@@ -282,30 +287,48 @@ async function api(p,body){const r=await fetch(p,body!==undefined?{method:'POST'
 
 function hl(text,terms){let s=esc(text);for(const t of terms){if(!t)continue;const re=new RegExp('('+t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi');s=s.replace(re,'<mark>$1</mark>')}return s}
 
+// 성분 검색 기준: main=이름·카테고리에 있는 제품, std=기준치 30% 이상, all=조금이라도 들어간 제품
+let level=localStorage.getItem('level')||'std';
+const LEVELS=[['main','주성분 제품만','제품명이나 카테고리에 그 성분이 있는 제품만 보여요.'],
+  ['std','기준 이상','주성분 제품과, 1일 기준치의 30% 이상 들어간 제품을 보여요. 기준치가 없는 성분은 함량이 적혀 있으면 포함해요.'],
+  ['all','조금이라도 포함','소량이거나 부형제(원재료)로만 들어간 제품까지 모두 보여요.']];
+// 비타민B1을 찾을 때 B12가 걸리지 않도록 숫자 뒤를 확인
+const has=(h,t)=>{if(!/b\d$/.test(t))return h.includes(t);let i=-1;while((i=h.indexOf(t,i+1))>=0)if(!/\d/.test(h[i+t.length]||''))return true;return false};
+const getTerms=()=>$('#q').value.trim().replace(/(비타민|vitamin)\s+(?=[a-k]\d*(\s|,|$))/gi,'$1').split(/[\s,]+/).filter(Boolean);
 function search(){
   const raw=$('#q').value.trim();
   $('#clear').style.display=raw?'block':'none';
-  const terms=raw.split(/[\s,]+/).filter(Boolean);
-  const nterms=terms.map(norm);
-  filtered=all.filter(p=>{
-    if(seg!=='전체'&&p.segment!==seg)return false;
-    if(sellingOnly&&!p.selling)return false;
-    if(!nterms.length)return true;
-    return nterms.every(t=>p._hay.includes(t));
-  }).map(p=>{
-    p._hits=nterms.length?p.ingredient_keywords.filter(k=>nterms.some(t=>norm(k).includes(t))):[];
-    return p;
-  });
+  const terms=getTerms();
+  const nterms=terms.map(norm).filter(Boolean);
+  const pool=all.filter(p=>(seg==='전체'||p.segment===seg)&&(!sellingOnly||p.selling));
+  const by={main:p=>nterms.every(t=>has(p._base,t)),
+    std:p=>nterms.every(t=>has(p._base,t)||p._match.some(m=>m.ok&&has(m.h,t))),
+    all:p=>nterms.every(t=>has(p._hay,t))};
+  const cnt={};
+  if(nterms.length)for(const k in by)cnt[k]=pool.filter(by[k]).length;
+  filtered=nterms.length?pool.filter(by[level]):pool;
+  for(const p of filtered){
+    const hit=nterms.length?p._match.filter(m=>(level==='all'||m.ok||has(p._base,nterms[0]))&&nterms.some(t=>has(m.h,t))):[];
+    p._hits=[...new Set(hit.map(m=>m.t))];
+    p._low=nterms.length&&!nterms.every(t=>has(p._base,t)||p._match.some(m=>has(m.h,t)));
+    p._rank=nterms.length?(by.main(p)?1e6:0)+Math.max(0,...hit.map(m=>m.ok?1e3+(m.pct||0):(m.pct||0))):0;
+  }
   if(sortKey){filtered.sort((a,b)=>{const x=a[sortKey],y=b[sortKey];return (typeof x==='number'||typeof x==='boolean'?(x-y):String(x||'').localeCompare(String(y||''),'ko'))*sortDir})}
+  else if(nterms.length)filtered=[...filtered].sort((a,b)=>b._rank-a._rank);
+  // 기준에 따라 결과가 달라질 때만 고르는 단추를 보여줌
+  const V=$('#lvl'),show=nterms.length&&(cnt.main!==cnt.all||cnt.std!==cnt.all);
+  V.style.display=show?'flex':'none';
+  if(show){V.innerHTML=LEVELS.map(([k,n])=>`<button data-l="${k}" class="${k===level?'on':''}">${n} ${cnt[k]}개</button>`).join('')+`<p>${LEVELS.find(x=>x[0]===level)[2]}</p>`;
+    V.querySelectorAll('button').forEach(b=>b.onclick=()=>{level=b.dataset.l;localStorage.setItem('level',level);search()})}
   shown=view==='table'?200:60;render(terms);
 }
 
 function render(terms){
-  terms=terms||$('#q').value.trim().split(/[\s,]+/).filter(Boolean);
+  terms=terms||getTerms();
   $('#count').innerHTML=`<b>${filtered.length.toLocaleString()}개</b> 제품`+(all.length?` · 전체 ${all.length}개`:'');
   const L=$('#list');
   if(!all.length){L.innerHTML=`<div class="empty"><b>아직 제품을 불러오지 않았어요</b>오른쪽 위 <b style="display:inline;font-size:15px;color:var(--blue)">새로 불러오기</b>를 눌러주세요.</div>`;return}
-  if(!filtered.length){L.innerHTML=`<div class="empty"><b>검색 결과가 없어요</b>다른 제품명이나 성분으로 검색해보세요.</div>`;return}
+  if(!filtered.length){L.innerHTML=$('#lvl').style.display!=='none'?`<div class="empty"><b>이 기준에 맞는 제품이 없어요</b>위에서 다른 기준을 골라보세요.</div>`:`<div class="empty"><b>검색 결과가 없어요</b>다른 제품명이나 성분으로 검색해보세요.</div>`;return}
   const more=filtered.length>shown?`<button class="more" id="more">${(filtered.length-shown).toLocaleString()}개 더 보기</button>`:'';
   const CK='<div class="check"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>';
   if(view==='table'){
@@ -335,7 +358,7 @@ function render(terms){
           ${p.selling?'':'<span class="tag off">판매중지</span>'}
           ${p.categories?p.categories.split(',').slice(0,2).map(c=>`<span class="tag">${hl(c.trim(),terms)}</span>`).join(''):''}
           ${showHidden?(p.hidden||[]).slice(0,6).map(i=>`<span class="tag hid">세부정보 · ${hl(i,terms)}</span>`).join('')+((p.hidden||[]).length>6?`<span class="tag hid">외 ${p.hidden.length-6}종</span>`:''):''}
-          ${ings.map(i=>`<span class="tag ${p._hits.length?'hit':'ing'}">${hl(i,terms)}</span>`).join('')}
+          ${ings.map(i=>`<span class="tag ${p._hits.length?'hit':'ing'}">${hl(i,terms)}</span>`).join('')}${p._low?'<span class="tag off">원재료에만 있음</span>':''}
         </div>
       </div>
       <div class="right"><div class="price">${fmt(p.price)}</div><div class="pkg">${esc(p.package)}</div></div>
@@ -376,7 +399,7 @@ function buildChips(){
 
 async function load(){
   all=await api('/api/products');
-  for(const p of all){p._hay=norm([p.name,p.name_eng,p.brand,p.brand_eng,p.categories,p.package,...p.ingredient_keywords,p.other_ingredients].join('|'))}
+  for(const p of all){p._base=norm([p.name,p.name_eng,p.brand,p.brand_eng,p.categories,(p.categories||'').replace(/비타민([A-K])\/([A-K])/g,'비타민$2'),p.package].join('|'));p._match=(p.match||[]).map(m=>({...m,h:norm(m.n+'|'+m.t.split(' · 기준치')[0])}));p._hay=norm([p.name,p.name_eng,p.brand,p.brand_eng,p.categories,p.package,...p.ingredient_keywords,...(p.match||[]).map(m=>m.n+'|'+m.t.split(' · 기준치')[0]),p.other_ingredients].join('|'))}
   // 사라진 제품 정리 + 담긴 정보 갱신
   for(const [id] of sel){const p=all.find(x=>x.id===id);if(p)sel.set(id,{name:p.name,brand:p.brand,thumb:p.thumb})}
   saveSel();buildChips();search();

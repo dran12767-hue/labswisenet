@@ -353,9 +353,11 @@ class Store:
             items = list(self.items.values())
         out = [summarize(v["list"], v.get("detail")) for v in items]
         pm = priv.by_pid()
+        refs = nutrient_refs(items)
         for s in out:
             e = self.items.get(s["id"])
             if e:
+                s["match"] = match_items(e.get("detail") or {}, pm.get(s["id"]), refs)
                 s["hidden"] = [f"{x['성분명']} {x['함량'] if x['함량'] is not None else ''}{x['단위'] or ''}".strip()
                                for x in build_rows(e, True, pm.get(s["id"]))[1] if x["구분"] == "세부정보"]
             extra = pm.get(s["id"])
@@ -421,6 +423,101 @@ def split_private(text):
             part = part.strip(" ,·-")
             if part and part not in out:
                 out.append(part)
+    return out
+
+
+# ---------------------------------------------------------------- 성분 검색 기준
+# 기준치(%)가 없는 기능성 원료는 식약처가 인정한 1일 섭취량의 최소값(mg)을 기준으로 함
+MIN_DAILY_MG = {"루테인": 10, "코엔자임q10": 90, "coq10": 90, "실리마린": 130, "밀크씨슬": 130, "밀크씨슬추출물": 130, "milkthistle": 130,
+                "l테아닌": 200, "테아닌": 200, "ltheanine": 200, "아스타잔틴": 4, "msm": 1500, "optimsm": 1500, "엠에스엠": 1500,
+                "감마리놀렌산": 240, "글루코사민": 1500, "프락토올리고당": 3000}
+STD_PCT = 30      # 비타민·무기질은 1일 기준치의 30% 이상이어야 기능성을 표시할 수 있음
+
+
+def _unit(u):
+    u = str(u or "").lower().replace("mcg", "μg").replace("ug", "μg").replace("µg", "μg")
+    m = re.match(r"\s*(μg|mg|g|iu)", u)
+    return m.group(1) if m else None
+
+
+def _vkey(name):
+    k = _ing_key(re.sub(r"\(.*?\)", "", str(name or "")))
+    return "비타민" + k if re.fullmatch(r"b\d{1,2}", k) else k
+
+
+def nutrient_refs(items):
+    """사이트의 함량과 기준치 %에서 성분별 1일 기준치(μg)를 거꾸로 계산"""
+    got = {}
+    for v in items:
+        for i in (v.get("detail") or {}).get("ingredient_main") or []:
+            amt, pct, u = num_or_none(i.get("amount")), num_or_none(i.get("ingredient_pct")), _unit(i.get("nutrient_detail_unit"))
+            if amt and pct and pct >= 10 and u in ("μg", "mg", "g"):
+                got.setdefault(_vkey(i.get("display_name")), []).append(amt * {"μg": 1, "mg": 1e3, "g": 1e6}[u] * 100 / pct)
+    got.setdefault("칼륨", [3500e3])               # 사이트 값이 너무 작아 계산이 안 되는 성분
+    return {k: sorted(v)[len(v) // 2] for k, v in got.items() if k}
+
+
+def _ref_key(name):
+    """기준치 표에서 찾을 이름: '비타민 K2 (MK-7)' → 비타민k, '비타민 E / 토코페롤' → 비타민e"""
+    k = _vkey(str(name or "").split("/")[0])
+    return re.sub(r"^(비타민[kd])\d$", r"\1", k)
+
+
+def _calc_pct(key, amt, unit, refs):
+    u = _unit(unit)
+    if not amt or key not in refs or not u:
+        return None
+    f = {"μg": 1, "mg": 1e3, "g": 1e6}.get(u)
+    if u == "iu":
+        f = {"비타민d": 0.025, "비타민a": 0.3, "비타민e": 670}.get(key)
+    return round(amt * f * 100 / refs[key]) if f else None
+
+
+def match_items(d, private, refs):
+    """검색용 성분 목록. ok=True: 기준 이상 (기준치 30% 이상, 또는 기준치가 없는 성분은 함량이 적힌 것)"""
+    out, have = [], set()
+    compounds = [r for r in refs if len(r) > 1] + [a for a, b in ING_ALIAS.items() if b in refs and len(a) > 3]
+
+    def add(names, amt, unit, pct, text, main=False):
+        names = [str(n) for n in names if n]
+        if not names:
+            return
+        key = _vkey(names[0])
+        if main:
+            # 요오드칼륨, 판토텐산칼슘처럼 원료명에 다른 영양소가 들어간 이름은 그 영양소로 검색되지 않게 뺌
+            names = names[:1] + [n for n in names[1:] if not any(
+                r in _norm(n) and ING_ALIAS.get(r, r) not in key for r in compounds)]
+        if pct is None:
+            pct = _calc_pct(_ref_key(names[0]), amt, unit, refs)
+        if pct is not None:
+            ok = pct >= STD_PCT
+        elif main:
+            ok = True                            # 프로바이오틱스, 코엔자임Q10 등 기준치가 없는 기능성 성분
+        else:
+            # 산화마그네슘처럼 영양소의 화합물은 실제 영양소 함량을 알 수 없어 기준 이상으로 보지 않음
+            u = {"μg": 1e-3, "mg": 1, "g": 1e3}.get(_unit(unit))
+            if key in MIN_DAILY_MG and amt and u:
+                ok = amt * u >= MIN_DAILY_MG[key]
+            else:
+                ok = bool(amt) and not any(r in key for r in compounds)
+        names += [a for a, b in ING_ALIAS.items() if b == key or "비타민" + b == key]
+        have.add(key)
+        out.append({"n": "|".join(dict.fromkeys(names)), "t": text + (f" · 기준치 {pct}%" if pct is not None and pct <= 100000 else ""), "pct": pct, "ok": ok})
+
+    for i in d.get("ingredient_main") or []:
+        add([i.get(k) for k in ("display_name", "mfds_name", "nutrient_name", "nutrient_detail_main_name", "nutrient_detail_main_name_eng",
+                                "nutrient_detail_sub_name")], num_or_none(i.get("amount")), i.get("nutrient_detail_unit"),
+            num_or_none(i.get("ingredient_pct")), ingredient_line(i), True)
+    for i in d.get("extra_info") or []:
+        add([i.get("label")], num_or_none(i.get("amount")), i.get("unit"), num_or_none(i.get("pct")), ingredient_line(i))
+    for i in d.get("ingredient_hidden") or []:
+        add([i.get("ingredient_name"), i.get("sub_name")], num_or_none(i.get("amount")), i.get("unit"), None, ingredient_line(i))
+    for it in private or []:
+        if _vkey(it) in have:
+            continue                             # 사이트에 같은 성분이 있으면 사이트 함량으로 판단
+        m = re.search(r"([\d,]*\d(?:\.\d+)?)\s*(mg|mcg|μg|ug|g|iu|억|cfu|%)", it, re.I)
+        nm = it[:m.start()].strip(" :") if m and m.start() else it
+        add([nm, it, _vkey(nm)], num_or_none(m.group(1)) if m else None, m.group(2) if m else None, None, it)
     return out
 
 
