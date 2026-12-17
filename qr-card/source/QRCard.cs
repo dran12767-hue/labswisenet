@@ -15,7 +15,7 @@ using System.Xml.Serialization;
 
 [assembly: System.Reflection.AssemblyTitle("QR 명함 만들기")]
 [assembly: System.Reflection.AssemblyProduct("QR 명함 만들기")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 // QR 명함 만들기 - 윈도우 프로그램 (WinForms, .NET Framework 4)
 // QR·이미지를 끌어다 놓고 글자를 고쳐서 명함 앞·뒷면 시안(PNG)과 인쇄용 PDF를 만듭니다.
@@ -160,6 +160,19 @@ namespace QRCard
 
         static Color A(Color c, int op) { return Color.FromArgb(c.A * op / 100, c); }
 
+        // PDF 내보내기용: 값이 있으면 글자를 화면에 그리지 않고 윤곽선으로 넘김 (좌표 mm)
+        public static Action<GraphicsPath, Color> Sink;
+        static void Glyphs(string t, FontFamily ff, FontStyle st, float size, float x, float y, Color c)
+        {
+            using (var p = new GraphicsPath())
+            using (var m = new Matrix(size / 100f, 0, 0, size / 100f, x, y))
+            {
+                p.AddString(t, ff, (int)st, 100f, PointF.Empty, Fmt);
+                if (p.PointCount == 0) return;
+                p.Transform(m); Sink(p, c);
+            }
+        }
+
         static float Line(Graphics g, List<Seg> line, FontFamily ff, float size, float track, float x, float top,
                           float asc, Color nc, Color bc, bool draw)
         {
@@ -171,7 +184,8 @@ namespace QRCard
                 if (draw) { f = new Font(ff, size, st, GraphicsUnit.World); br = new SolidBrush(s.B ? bc : nc); }
                 if (track == 0 && !s.D)
                 {
-                    if (draw) g.DrawString(s.T, f, br, cx, top, Fmt);
+                    if (draw && Sink != null) Glyphs(s.T, ff, st, size, cx, top, s.B ? bc : nc);
+                    else if (draw) g.DrawString(s.T, f, br, cx, top, Fmt);
                     cx += Mw(s.T, ff, st, size);
                 }
                 else
@@ -182,11 +196,13 @@ namespace QRCard
                         float cw = Mw(c, ff, st, size);
                         if (draw)
                         {
-                            g.DrawString(c, f, br, cx, top, Fmt);
+                            if (Sink != null) Glyphs(c, ff, st, size, cx, top, s.B ? bc : nc);
+                            else g.DrawString(c, f, br, cx, top, Fmt);
                             if (s.D && !char.IsWhiteSpace(ch))
                             {
                                 float r = size * 0.075f, dy = top + asc - size * 1.12f;
-                                g.FillEllipse(br, cx + cw / 2 - r, dy - r, 2 * r, 2 * r);
+                                if (Sink != null) using (var dot = new GraphicsPath()) { dot.AddEllipse(cx + cw / 2 - r, dy - r, 2 * r, 2 * r); Sink(dot, s.B ? bc : nc); }
+                                else g.FillEllipse(br, cx + cw / 2 - r, dy - r, 2 * r, 2 * r);
                             }
                         }
                         cx += cw + track;
@@ -214,7 +230,7 @@ namespace QRCard
             {
                 float w = Line(g, lines[i], ff, e.Size, e.Track, 0, 0, asc, nc, bc, false);
                 float x = e.Align == 0 ? e.X : e.Align == 1 ? e.X - w / 2 : e.X - w;
-                if (draw && g != null) Line(g, lines[i], ff, e.Size, e.Track, x, e.Y + i * step, asc, nc, bc, true);
+                if (draw && (g != null || Sink != null)) Line(g, lines[i], ff, e.Size, e.Track, x, e.Y + i * step, asc, nc, bc, true);
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x + w);
             }
             if (maxX < minX) { minX = e.X; maxX = e.X + 2; }
@@ -389,42 +405,28 @@ namespace QRCard
             }
             return bmp;
         }
-
-        public static Bitmap RenderCard(Doc d, bool back, float dpi)
-        {
-            float ppm = dpi / 25.4f, b = d.Bleed;
-            float W = d.CardW + 2 * b, H = d.CardH + 2 * b;
-            var bmp = new Bitmap((int)Math.Round(W * ppm), (int)Math.Round(H * ppm), PixelFormat.Format24bppRgb);
-            bmp.SetResolution(dpi, dpi);
-            using (var g = Graphics.FromImage(bmp))
-            {
-                Quality(g); g.Clear(Color.White);
-                g.ScaleTransform(ppm, ppm);
-                g.TranslateTransform(b, b);
-                RenderSide(g, d, back ? d.Back : d.Front, false);
-            }
-            return bmp;
-        }
     }
 
     // ───────────────────────── PDF ─────────────────────────
+    // 시안 한 장짜리 PDF: 상단 문구 + 앞면 + 뒷면 + 재단선, 실제 크기(1:1).
+    // 글자·도형은 벡터 윤곽선, QR·이미지는 원본 해상도로 넣습니다.
     public static class Pdf
     {
-        static byte[] Rgb(Bitmap bm)
+        // 인쇄소에 보내는 기준 시안과 같은 판형·위치 (mm)
+        const float PageW = 214f, PageH = 301f, PageBleed = 1f;
+        const float LeftX = 15.3f, TopY = 112.2f, CardGap = 5f, TitleSize = 4.2f;
+
+        class ImgObj { public Bitmap B; public string Name; }
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static string N(double v) { return v.ToString("0.####", Inv); }
+
+        static byte[] Argb(Bitmap bm)
         {
-            var bd = bm.LockBits(new Rectangle(0, 0, bm.Width, bm.Height), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
-            int w = bm.Width, h = bm.Height, st = Math.Abs(bd.Stride);
-            var raw = new byte[st * h];
+            var bd = bm.LockBits(new Rectangle(0, 0, bm.Width, bm.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            var raw = new byte[bm.Width * bm.Height * 4];
             Marshal.Copy(bd.Scan0, raw, 0, raw.Length);
             bm.UnlockBits(bd);
-            var o = new byte[w * h * 3];
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    int s = y * st + x * 3, t = (y * w + x) * 3;
-                    o[t] = raw[s + 2]; o[t + 1] = raw[s + 1]; o[t + 2] = raw[s];
-                }
-            return o;
+            return raw;
         }
 
         static byte[] Zlib(byte[] data)
@@ -439,42 +441,129 @@ namespace QRCard
             return o.ToArray();
         }
 
-        public static void Save(string path, List<Bitmap> pages, float Wmm, float Hmm, float bleed)
+        static void PathOps(StringBuilder s, GraphicsPath p)
         {
-            var inv = CultureInfo.InvariantCulture;
-            double pt = 72.0 / 25.4;
-            Func<double, string> N = v => v.ToString("0.###", inv);
-            string W = N(Wmm * pt), H = N(Hmm * pt);
-            string trim = N(bleed * pt) + " " + N(bleed * pt) + " " + N((Wmm - bleed) * pt) + " " + N((Hmm - bleed) * pt);
-            var ms = new MemoryStream();
-            int n = pages.Count, objs = 2 + 3 * n;
-            var off = new long[objs + 1];
-            Action<string> w = s => { var by = Encoding.ASCII.GetBytes(s); ms.Write(by, 0, by.Length); };
-            w("%PDF-1.4\n"); ms.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A }, 0, 6);
-            off[1] = ms.Position; w("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-            var kids = new StringBuilder();
-            for (int i = 0; i < n; i++) kids.Append((3 + 3 * i) + " 0 R ");
-            off[2] = ms.Position; w("2 0 obj\n<< /Type /Pages /Kids [" + kids + "] /Count " + n + " >>\nendobj\n");
-            for (int i = 0; i < n; i++)
+            if (p.PointCount == 0) return;
+            var pts = p.PathPoints; var ty = p.PathTypes;
+            for (int i = 0; i < pts.Length; i++)
             {
-                int po = 3 + 3 * i, co = po + 1, io = po + 2;
-                off[po] = ms.Position;
-                w(po + " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + W + " " + H + "] /BleedBox [0 0 " + W + " " + H +
-                  "] /TrimBox [" + trim + "] /Resources << /XObject << /Im0 " + io + " 0 R >> >> /Contents " + co + " 0 R >>\nendobj\n");
-                string c = "q " + W + " 0 0 " + H + " 0 0 cm /Im0 Do Q";
-                off[co] = ms.Position;
-                w(co + " 0 obj\n<< /Length " + c.Length + " >>\nstream\n" + c + "\nendstream\nendobj\n");
-                var data = Zlib(Rgb(pages[i]));
-                off[io] = ms.Position;
-                w(io + " 0 obj\n<< /Type /XObject /Subtype /Image /Width " + pages[i].Width + " /Height " + pages[i].Height +
-                  " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length " + data.Length + " >>\nstream\n");
-                ms.Write(data, 0, data.Length);
-                w("\nendstream\nendobj\n");
+                int t = ty[i] & 7;
+                if (t == 0) s.Append(N(pts[i].X) + " " + N(pts[i].Y) + " m\n");
+                else if (t == 1) s.Append(N(pts[i].X) + " " + N(pts[i].Y) + " l\n");
+                else
+                {
+                    s.Append(N(pts[i].X) + " " + N(pts[i].Y) + " " + N(pts[i + 1].X) + " " + N(pts[i + 1].Y) + " " + N(pts[i + 2].X) + " " + N(pts[i + 2].Y) + " c\n");
+                    i += 2;
+                }
+                if ((ty[i] & 0x80) != 0) s.Append("h\n");
+            }
+        }
+
+        static string Rgb(Color c, string op) { return N(c.R / 255.0) + " " + N(c.G / 255.0) + " " + N(c.B / 255.0) + " " + op + "\n"; }
+        static string Box(RectangleF r) { return N(r.X) + " " + N(r.Y) + " " + N(r.Width) + " " + N(r.Height) + " re\n"; }
+
+        static void FillPath(StringBuilder s, GraphicsPath p, Color c, int op, SortedSet<int> ops)
+        {
+            ops.Add(op);
+            s.Append("/G" + op + " gs\n" + Rgb(c, "rg"));
+            PathOps(s, p); s.Append("f\n");
+        }
+
+        static void Text(StringBuilder s, El e, string font, SortedSet<int> ops)
+        {
+            int op = e.Opacity;
+            var t = e.Clone(); t.Opacity = 100;
+            Rn.Sink = (p, c) => FillPath(s, p, c, op, ops);
+            try { Rn.DrawText(null, t, font, true); } finally { Rn.Sink = null; }
+        }
+
+        static void Element(StringBuilder s, El e, string font, List<ImgObj> imgs, SortedSet<int> ops)
+        {
+            if (e.Kind == K.Text) { Text(s, e, font, ops); return; }
+            var r = new RectangleF(e.X, e.Y, e.W, e.H);
+            if (r.Width <= 0 || r.Height <= 0) return;
+            if (e.Kind == K.Rect || (e.HasFill && (e.Img != null || e.Kind == K.Qr)))
+                using (var p = Rn.Round(r, e.Radius)) FillPath(s, p, e.Kind == K.Rect ? e.Color : e.Fill, e.Opacity, ops);
+            if (e.Kind == K.Rect || e.Img == null) return;
+            var q = RectangleF.Inflate(r, -e.Pad, -e.Pad);
+            if (q.Width <= 0 || q.Height <= 0) return;
+            var io = imgs.Find(x => x.B == e.Img);
+            if (io == null) { io = new ImgObj { B = e.Img, Name = "Im" + imgs.Count }; imgs.Add(io); }
+            float sx = q.Width / e.Img.Width, sy = q.Height / e.Img.Height;
+            float k = e.Cover ? Math.Max(sx, sy) : Math.Min(sx, sy);
+            float w = e.Img.Width * k, h = e.Img.Height * k;
+            ops.Add(e.Opacity);
+            s.Append("q\n");
+            if (e.Cover) s.Append(Box(q) + "W n\n");
+            // 좌표계가 위→아래라서 이미지는 뒤집어 놓음
+            s.Append("/G" + e.Opacity + " gs\n" + N(w) + " 0 0 " + N(-h) + " " + N(q.X + (q.Width - w) / 2) + " " + N(q.Y + (q.Height + h) / 2) + " cm /" + io.Name + " Do\nQ\n");
+        }
+
+        public static void Save(string path, Doc d)
+        {
+            const double pt = 72.0 / 25.4;
+            float b = d.Bleed, cw = d.CardW + 2 * b, ch = d.CardH + 2 * b;
+            // 나란히 놓을 자리가 없을 만큼 큰 명함은 위아래로 놓음
+            bool stack = d.Double && cw * 2 + CardGap > PageW - 16;
+            float totW = d.Double && !stack ? cw * 2 + CardGap : cw;
+            float totH = stack ? ch * 2 + CardGap : ch;
+            float W = Math.Max(PageW, totW + 20), H = PageH;
+            float x0 = LeftX + totW <= W - 8 ? LeftX : (W - totW) / 2;
+            float y0 = TopY;
+            if (y0 + totH > H - 10) { y0 = Math.Max(22, (H - totH) / 2); H = Math.Max(H, y0 + totH + 10); }
+
+            var imgs = new List<ImgObj>(); var ops = new SortedSet<int>(); var s = new StringBuilder();
+            s.Append(N(pt) + " 0 0 " + N(-pt) + " 0 " + N(H * pt) + " cm\n");   // mm, 왼쪽 위 원점
+            if (!string.IsNullOrEmpty(d.Title))
+            {
+                var ink = Color.FromArgb(17, 17, 17);
+                Text(s, new El { Text = d.Title, Size = TitleSize, X = x0 + 0.7f, Y = y0 - 9.7f - TitleSize * 0.66f, Bold = true, Color = ink, Color2 = ink }, d.Font, ops);
+            }
+            for (int i = 0; i < (d.Double ? 2 : 1); i++)
+            {
+                var side = i == 1 ? d.Back : d.Front;
+                float ox = x0 + b + (i == 1 && !stack ? cw + CardGap : 0), oy = y0 + b + (i == 1 && stack ? ch + CardGap : 0);
+                var full = new RectangleF(-b, -b, cw, ch);
+                s.Append("q 1 0 0 1 " + N(ox) + " " + N(oy) + " cm\nq\n" + Box(full) + "W n\n");
+                using (var p = Rn.Round(full, 0)) FillPath(s, p, side.Bg, 100, ops);
+                foreach (var e in side.Els) Element(s, e, d.Font, imgs, ops);
+                ops.Add(100);
+                s.Append("Q\n/G100 gs\n" + Rgb(Rn.Trim, "RG") + "0.18 w\n" + Box(new RectangleF(0, 0, d.CardW, d.CardH)) + "S\nQ\n");
+            }
+
+            var ms = new MemoryStream(); var off = new List<long> { 0 };
+            Action<string> w = t => { var by = Encoding.ASCII.GetBytes(t); ms.Write(by, 0, by.Length); };
+            Action<string> obj = t => { off.Add(ms.Position); w((off.Count - 1) + " 0 obj\n" + t + "\nendobj\n"); };
+            Action<string, byte[]> stream = (dict, data) =>
+            {
+                var z = Zlib(data);
+                off.Add(ms.Position);
+                w((off.Count - 1) + " 0 obj\n<< " + dict + " /Filter /FlateDecode /Length " + z.Length + " >>\nstream\n");
+                ms.Write(z, 0, z.Length); w("\nendstream\nendobj\n");
+            };
+            w("%PDF-1.4\n"); ms.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A }, 0, 6);
+            string box = "[0 0 " + N(W * pt) + " " + N(H * pt) + "]";
+            string trim = "[" + N(PageBleed * pt) + " " + N(PageBleed * pt) + " " + N((W - PageBleed) * pt) + " " + N((H - PageBleed) * pt) + "]";
+            var gs = new StringBuilder(); foreach (int o in ops) gs.Append("/G" + o + " << /ca " + N(o / 100.0) + " >> ");
+            var xo = new StringBuilder(); for (int i = 0; i < imgs.Count; i++) xo.Append("/" + imgs[i].Name + " " + (5 + i * 2) + " 0 R ");
+            obj("<< /Type /Catalog /Pages 2 0 R >>");
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox " + box + " /BleedBox " + box + " /TrimBox " + trim +
+                " /Group << /S /Transparency /CS /DeviceRGB >> /Resources << /ExtGState << " + gs + ">> /XObject << " + xo + ">> >> /Contents 4 0 R >>");
+            stream("", Encoding.ASCII.GetBytes(s.ToString()));
+            for (int i = 0; i < imgs.Count; i++)
+            {
+                var bm = imgs[i].B; var raw = Argb(bm); int n = bm.Width * bm.Height;
+                var rgb = new byte[n * 3]; var a = new byte[n];
+                for (int j = 0; j < n; j++) { rgb[j * 3] = raw[j * 4 + 2]; rgb[j * 3 + 1] = raw[j * 4 + 1]; rgb[j * 3 + 2] = raw[j * 4]; a[j] = raw[j * 4 + 3]; }
+                string dim = "/Type /XObject /Subtype /Image /Width " + bm.Width + " /Height " + bm.Height + " /BitsPerComponent 8 ";
+                stream(dim + "/ColorSpace /DeviceRGB /SMask " + (6 + i * 2) + " 0 R", rgb);
+                stream(dim + "/ColorSpace /DeviceGray", a);
             }
             long xr = ms.Position;
-            w("xref\n0 " + (objs + 1) + "\n0000000000 65535 f \n");
-            for (int i = 1; i <= objs; i++) w(off[i].ToString("D10") + " 00000 n \n");
-            w("trailer\n<< /Size " + (objs + 1) + " /Root 1 0 R >>\nstartxref\n" + xr + "\n%%EOF\n");
+            w("xref\n0 " + off.Count + "\n0000000000 65535 f \n");
+            for (int i = 1; i < off.Count; i++) w(off[i].ToString("D10") + " 00000 n \n");
+            w("trailer\n<< /Size " + off.Count + " /Root 1 0 R >>\nstartxref\n" + xr + "\n%%EOF\n");
             File.WriteAllBytes(path, ms.ToArray());
         }
     }
@@ -508,9 +597,9 @@ namespace QRCard
         {
             s.Bg = Color.White;
             s.Els.Add(Rc("메모 영역", -3, 9.2f, 96, 44, fill));
-            s.Els.Add(Tx("웹주소", url, 4.2f, 5.0f, 3.0f, 0, "#222222"));
-            s.Els.Add(Tx("MEMO", "MEMO", 86, 5.3f, 1.8f, 2, "#9A9A9A", null, 0.05f));
-            s.Els.Add(Tx("고객센터", "*고객센터* : 080-020-2544", 86, 46.2f, 2.15f, 2, "#333333", "#111111"));
+            s.Els.Add(Tx("웹주소", url, 3.5f, 6.0f, 3.7f, 0, "#222222"));
+            s.Els.Add(Tx("MEMO", "MEMO", 86.5f, 6.6f, 2.2f, 2, "#9A9A9A", null, 0.05f));
+            s.Els.Add(Tx("고객센터", "*고객센터* : 080-020-2544", 88.2f, 46.5f, 2.6f, 2, "#333333", "#111111"));
         }
 
         public static void Apply(Doc d, int i)
@@ -523,9 +612,9 @@ namespace QRCard
                     f.Bg = Color.White;
                     f.Els.Add(Rc("띠", -3, 26.7f, 96, 27, "#13203F"));
                     f.Els.Add(Tx("헤드라인", "*맞춤* ^영양^으로 이어가는 *건강 관리*", 45, 7.8f, 3.9f, 1, "#1B2440"));
-                    f.Els.Add(Tx("영문 문구", sub, 45, 12.6f, 1.45f, 1, "#4A5068", null, 0.55f));
+                    f.Els.Add(Tx("영문 문구", sub, 45, 12.6f, 1.65f, 1, "#4A5068", null, 0.63f));
                     f.Els.Add(Qr(34, 16, 22));
-                    f.Els.Add(Tx("웹주소", "drtoc.caretoc.com", 45, 43.5f, 3.2f, 1, "#FFFFFF"));
+                    f.Els.Add(Tx("웹주소", "drtoc.caretoc.com", 45, 43.6f, 3.7f, 1, "#FFFFFF"));
                     Memo(b, "drtoc.caretoc.com", "#EEF6FD");
                     d.Title = "베이직 백색 233g/90×50/양면칼라/400매";
                     break;
@@ -534,9 +623,9 @@ namespace QRCard
                     f.Els.Add(Rc("아래 배경", -3, 28.6f, 96, 25, "#EEEDE6"));
                     f.Els.Add(Rc("줄", -3, 26f, 96, 2.6f, "#9C978A"));
                     f.Els.Add(Tx("헤드라인", "*함께*하는 ^면역^ 케어 *DRTOC*", 45, 7.8f, 3.9f, 1, "#3A3A3A", "#262626"));
-                    f.Els.Add(Tx("영문 문구", sub, 45, 12.6f, 1.45f, 1, "#555555", null, 0.55f));
+                    f.Els.Add(Tx("영문 문구", sub, 45, 12.6f, 1.65f, 1, "#555555", null, 0.63f));
                     f.Els.Add(Qr(34, 16, 22));
-                    f.Els.Add(Tx("웹주소", "drtoc.caretoc.com", 45, 43.5f, 3.2f, 1, "#5D6659"));
+                    f.Els.Add(Tx("웹주소", "drtoc.caretoc.com", 45, 43.6f, 3.7f, 1, "#5D6659"));
                     Memo(b, "drtoc.caretoc.com", "#F5F4F1");
                     d.Title = "베이직 백색 233g/90×50/양면칼라/400매";
                     break;
@@ -1661,7 +1750,7 @@ namespace QRCard
             catch { }
             return null;
         }
-        static Bitmap LoadImg(string p)
+        public static Bitmap LoadImg(string p)
         {
             var bytes = File.ReadAllBytes(p);
             using (var ms = new MemoryStream(bytes))
@@ -1789,19 +1878,15 @@ namespace QRCard
         void ExportPdf()
         {
             if (!CheckQr()) return;
-            using (var dlg = new SaveFileDialog { Filter = "PDF|*.pdf", FileName = SafeName() + "_인쇄용.pdf" })
+            using (var dlg = new SaveFileDialog { Filter = "PDF|*.pdf", FileName = SafeName() + ".pdf" })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 Cursor = Cursors.WaitCursor;
-                var pages = new List<Bitmap>();
                 try
                 {
-                    pages.Add(Rn.RenderCard(D, false, 600));
-                    if (D.Double) pages.Add(Rn.RenderCard(D, true, 600));
-                    Pdf.Save(dlg.FileName, pages, D.CardW + 2 * D.Bleed, D.CardH + 2 * D.Bleed, D.Bleed);
+                    Pdf.Save(dlg.FileName, D);
                 }
                 catch (Exception ex) { Cursor = Cursors.Default; MessageBox.Show(this, "저장하지 못했어요.\n" + ex.Message, Text); return; }
-                finally { foreach (var p in pages) p.Dispose(); }
                 Cursor = Cursors.Default;
                 Reveal(dlg.FileName);
             }
@@ -1828,9 +1913,13 @@ namespace QRCard
                 for (int i = 0; i < Tpl.Names.Length; i++)
                 {
                     var d = new Doc(); Tpl.Apply(d, i);
+                    if (args.Length >= 4)
+                    {
+                        var img = MainForm.LoadImg(args[3]);
+                        foreach (var e in d.Front.Els) if (e.Img == null && (e.Kind == K.Qr || e.Kind == K.Image)) e.Img = img;
+                    }
                     using (var b = Rn.RenderSheet(d, 200)) b.Save(Path.Combine(args[2], "sheet" + i + ".png"), ImageFormat.Png);
-                    var pages = new List<Bitmap> { Rn.RenderCard(d, false, 300), Rn.RenderCard(d, true, 300) };
-                    Pdf.Save(Path.Combine(args[2], "card" + i + ".pdf"), pages, d.CardW + 2 * d.Bleed, d.CardH + 2 * d.Bleed, d.Bleed);
+                    Pdf.Save(Path.Combine(args[2], "card" + i + ".pdf"), d);
                 }
                 return;
             }
