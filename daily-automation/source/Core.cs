@@ -1,4 +1,4 @@
-// 굿밸런스 데일리 자동화 - 변환 엔진
+﻿// 굿밸런스 데일리 자동화 - 변환 엔진
 // .NET Framework 4 / C# 5 (Windows 기본 csc.exe로 빌드)
 using System;
 using System.Collections.Generic;
@@ -624,6 +624,7 @@ namespace GoodBalanceDaily
         public string Item;
         public decimal Qty;
         public decimal Total;
+        public string Memo;      // 적요 (결제방법/주문자)
         public int SourceRow;
     }
 
@@ -664,7 +665,7 @@ namespace GoodBalanceDaily
                 foreach (var h in header) if (h.Value.Trim() == name) return h.Key;
                 return -1;
             };
-            int cDate = col("일자-No."), cCust = col("거래처명"), cItem = col("품목명"), cQty = col("수량"), cTotal = col("합계");
+            int cDate = col("일자-No."), cCust = col("거래처명"), cItem = col("품목명"), cQty = col("수량"), cTotal = col("합계"), cMemo = col("적요");
             if (cCust < 0 || cItem < 0 || cQty < 0)
                 throw new InvalidDataException("이카운트 판매현황의 열 제목(거래처명, 품목명, 수량)을 찾지 못했습니다.");
             f.HasTotal = cTotal >= 0;
@@ -686,10 +687,24 @@ namespace GoodBalanceDaily
                 r.Item = get(cItem);
                 r.Qty = ParseNumber(get(cQty), kv.Key, "수량");
                 r.Total = cTotal >= 0 ? ParseNumber(get(cTotal), kv.Key, "합계") : 0m;
+                r.Memo = get(cMemo);
                 r.SourceRow = kv.Key;
                 f.Rows.Add(r);
             }
             return f;
+        }
+
+        static readonly Regex PayWord = new Regex(@"^(현|현금|.*(무통장|가상계좌|계좌이체|수기|카드).*)$");
+
+        // 적요에서 주문자 이름 뽑기: "무통장/현/홍길동", "가상계좌/홍길동", "수기주문(무통장)/홍길동/묶음상품" → 홍길동
+        // 결제방법으로 시작하지 않으면 적요 전체를 그대로 구분값으로 써요.
+        public static string Person(string memo)
+        {
+            string m = (memo ?? "").Trim();
+            if (m.Length == 0) return "";
+            var parts = m.Split('/').Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+            if (parts.Count == 0 || !PayWord.IsMatch(parts[0])) return m;
+            return parts.FirstOrDefault(p => !PayWord.IsMatch(p)) ?? "";
         }
 
         static decimal ParseNumber(string s, int row, string what)
@@ -716,6 +731,8 @@ namespace GoodBalanceDaily
     {
         public DateTime Date;
         public string Customer;
+        public string Person;    // 적요의 주문자
+        public string Who { get { return Customer + (string.IsNullOrEmpty(Person) ? "" : " " + Person); } }
         public decimal Total;
         public decimal Supply;
         public decimal Vat;
@@ -851,15 +868,27 @@ namespace GoodBalanceDaily
             // ── 현금영수증
             var cashLines = new List<CashLine>();
             var cashIndex = new Dictionary<string, CashLine>();
+            // 같은 날·같은 거래처·같은 주문자(적요)끼리만 합쳐요. 적립금·쿠폰 할인도 그 주문자 금액에서 빠져요.
             foreach (var f in cashFiles)
             {
                 foreach (var r in f.Rows)
                 {
-                    string key = r.Date.ToString("yyyyMMdd") + "|" + r.Customer;
+                    string person = Ecount.Person(r.Memo);
+                    if (person.Length == 0)
+                    {
+                        if (r.Total == 0) continue; // 적립금 상계 행 (금액·이름 없음)
+                        if (r.Total < 0)
+                        {
+                            // 이름 없는 할인은 그날 그 거래처의 주문자가 한 명일 때만 그 사람에게서 빼요
+                            var names = f.Rows.Where(x => x.Date == r.Date && x.Customer == r.Customer && x.Total > 0).Select(x => Ecount.Person(x.Memo)).Distinct().ToList();
+                            if (names.Count == 1) person = names[0];
+                        }
+                    }
+                    string key = r.Date.ToString("yyyyMMdd") + "|" + r.Customer + "|" + person;
                     CashLine c;
                     if (!cashIndex.TryGetValue(key, out c))
                     {
-                        c = new CashLine(); c.Date = r.Date; c.Customer = r.Customer;
+                        c = new CashLine(); c.Date = r.Date; c.Customer = r.Customer; c.Person = person;
                         cashIndex[key] = c; cashLines.Add(c);
                     }
                     c.Total += r.Total;
@@ -871,12 +900,12 @@ namespace GoodBalanceDaily
             {
                 if (c.Total != decimal.Truncate(c.Total))
                 {
-                    result.Warnings.Add(string.Format("현금영수증 {0:M/d} {1}: 합계({2})가 원 단위가 아니어서 제외했습니다.", c.Date, c.Customer, c.Total));
+                    result.Warnings.Add(string.Format("현금영수증 {0:M/d} {1}: 합계({2})가 원 단위가 아니어서 제외했습니다.", c.Date, c.Who, c.Total));
                     continue;
                 }
                 if (c.Total <= 0)
                 {
-                    result.Warnings.Add(string.Format("현금영수증 {0:M/d} {1}: 합계가 {2:N0}원(0원 이하)이라 발급 목록에서 제외했습니다.", c.Date, c.Customer, c.Total));
+                    result.Warnings.Add(string.Format("현금영수증 {0:M/d} {1}: 합계가 {2:N0}원(0원 이하)이라 발급 목록에서 제외했습니다.", c.Date, c.Who, c.Total));
                     continue;
                 }
                 c.Vat = decimal.Floor(c.Total / 11m);
