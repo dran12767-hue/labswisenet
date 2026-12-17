@@ -20,6 +20,7 @@ $tmpOut = "$app\dist\build-tmp.exe"
 & $csc /nologo /target:winexe /optimize /codepage:65001 `
     /out:"$tmpOut" `
     /win32icon:"$src\app.ico" `
+    /resource:"$src\to-ai.jsx",to-ai.jsx `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
     /reference:System.Xml.dll /reference:System.Core.dll `
     "$src\QRCard.cs"

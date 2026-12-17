@@ -15,7 +15,7 @@ using System.Xml.Serialization;
 
 [assembly: System.Reflection.AssemblyTitle("QR 명함 만들기")]
 [assembly: System.Reflection.AssemblyProduct("QR 명함 만들기")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 
 // QR 명함 만들기 - 윈도우 프로그램 (WinForms, .NET Framework 4)
 // QR·이미지를 끌어다 놓고 글자를 고쳐서 명함 앞·뒷면 시안(PNG)과 인쇄용 PDF를 만듭니다.
@@ -557,7 +557,8 @@ namespace QRCard
                 var rgb = new byte[n * 3]; var a = new byte[n];
                 for (int j = 0; j < n; j++) { rgb[j * 3] = raw[j * 4 + 2]; rgb[j * 3 + 1] = raw[j * 4 + 1]; rgb[j * 3 + 2] = raw[j * 4]; a[j] = raw[j * 4 + 3]; }
                 string dim = "/Type /XObject /Subtype /Image /Width " + bm.Width + " /Height " + bm.Height + " /BitsPerComponent 8 ";
-                stream(dim + "/ColorSpace /DeviceRGB /SMask " + (6 + i * 2) + " 0 R", rgb);
+                bool opaque = Array.TrueForAll(a, v => v == 255);
+                stream(dim + "/ColorSpace /DeviceRGB" + (opaque ? "" : " /SMask " + (6 + i * 2) + " 0 R"), rgb);
                 stream(dim + "/ColorSpace /DeviceGray", a);
             }
             long xr = ms.Position;
@@ -1278,11 +1279,13 @@ namespace QRCard
             var b1 = Btn("열기", 80, 2, (s, e) => OpenProject(), 36); b1.Location = new Point(P(20), P(14));
             var b2 = Btn("저장", 80, 2, (s, e) => SaveProject(false), 36); b2.Location = new Point(P(108), P(14));
             var b3 = Btn("다른 이름으로 저장", 160, 2, (s, e) => SaveProject(true), 36); b3.Location = new Point(P(196), P(14));
-            var b4 = Btn("인쇄용 PDF", 130, 1, (s, e) => ExportPdf(), 52); b4.Location = new Point(P(20), P(60));
-            var b5 = Btn("시안 이미지 저장", 214, 0, (s, e) => ExportSheet(), 52); b5.Location = new Point(P(158), P(60));
-            b5.Font = new Font(Th.FontName, 11f, FontStyle.Bold);
+            var b4 = Btn("PDF", 80, 1, (s, e) => ExportPdf(), 52); b4.Location = new Point(P(20), P(60));
+            var b5 = Btn("시안 이미지", 112, 1, (s, e) => ExportSheet(), 52); b5.Location = new Point(P(108), P(60));
+            var b6 = Btn("인쇄용 AI 저장", 144, 0, (s, e) => ExportAi(), 52); b6.Location = new Point(P(228), P(60));
+            b6.Font = new Font(Th.FontName, 11f, FontStyle.Bold);
+            b5.Font = new Font(Th.FontName, 10.5f, FontStyle.Bold);
             b4.Font = new Font(Th.FontName, 10.5f, FontStyle.Bold);
-            bottom.Controls.AddRange(new Control[] { b1, b2, b3, b4, b5 });
+            bottom.Controls.AddRange(new Control[] { b1, b2, b3, b4, b5, b6 });
 
             y = P(26);
             var title = new Label { Text = "QR 명함 만들기", Font = new Font(Th.FontName, 17f, FontStyle.Bold), ForeColor = Th.Ink, AutoSize = true, Location = new Point(P(18), y) };
@@ -1875,6 +1878,50 @@ namespace QRCard
             }
         }
 
+        // 설치된 일러스트레이터로 PDF 시안을 CMYK AI 파일로 바꿔 저장
+        public static void SaveAi(string path, Doc d)
+        {
+            Type t = Type.GetTypeFromProgID("Illustrator.Application");
+            if (t == null) throw new Exception("이 PC에서 Adobe Illustrator를 찾을 수 없어요. AI 파일은 일러스트레이터가 설치된 PC에서 저장할 수 있어요.");
+            string tmp = Path.Combine(Path.GetTempPath(), "qrcard-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Pdf.Save(tmp + ".pdf", d);
+                string js;
+                using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("to-ai.jsx"))
+                using (var r = new StreamReader(s, Encoding.UTF8)) js = r.ReadToEnd();
+                js = js.Replace("%SRC%", (tmp + ".pdf").Replace('\\', '/')).Replace("%DST%", (tmp + ".ai").Replace('\\', '/'));
+                object app = Activator.CreateInstance(t);
+                object res;
+                try { res = t.InvokeMember("DoJavaScript", System.Reflection.BindingFlags.InvokeMethod, null, app, new object[] { js }); }
+                catch (System.Reflection.TargetInvocationException ex) { throw new Exception("일러스트레이터가 응답하지 않았어요. 일러스트레이터에 열려 있는 창(대화상자)을 닫고 다시 시도해 주세요.\n" + (ex.InnerException ?? ex).Message); }
+                finally { Marshal.ReleaseComObject(app); }
+                if (!"OK".Equals(res as string) || !File.Exists(tmp + ".ai")) throw new Exception("일러스트레이터 변환에 실패했어요. " + res);
+                File.Copy(tmp + ".ai", path, true);
+            }
+            finally
+            {
+                foreach (var x in new[] { ".pdf", ".ai" }) try { File.Delete(tmp + x); } catch { }
+            }
+        }
+
+        void ExportAi()
+        {
+            if (!CheckQr()) return;
+            using (var dlg = new SaveFileDialog { Filter = "Illustrator 파일|*.ai", FileName = SafeName() + ".ai" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string title = Text;
+                Text = "일러스트레이터로 저장하는 중이에요… (처음에는 1분쯤 걸릴 수 있어요)";
+                Cursor = Cursors.WaitCursor; Update();
+                string err = null;
+                try { SaveAi(dlg.FileName, D); } catch (Exception ex) { err = ex.Message; }
+                Cursor = Cursors.Default; Text = title; TopMost = true; Activate(); TopMost = false;   // 일러스트레이터 창 뒤에 숨지 않게
+                if (err != null) { MessageBox.Show(this, "저장하지 못했어요.\n" + err, title); return; }
+                Reveal(dlg.FileName);
+            }
+        }
+
         void ExportPdf()
         {
             if (!CheckQr()) return;
@@ -1920,10 +1967,11 @@ namespace QRCard
                     }
                     using (var b = Rn.RenderSheet(d, 200)) b.Save(Path.Combine(args[2], "sheet" + i + ".png"), ImageFormat.Png);
                     Pdf.Save(Path.Combine(args[2], "card" + i + ".pdf"), d);
+                    if (args.Length >= 5 && args[4] == "ai") MainForm.SaveAi(Path.Combine(args[2], "명함 card" + i + ".ai"), d);
                 }
                 return;
             }
-            try { Installer.Run(); } catch { }
+            if (args.Length < 2) try { Installer.Run(); } catch { }   // --no-install: 설치 없이 실행
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
