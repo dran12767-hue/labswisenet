@@ -1,0 +1,124 @@
+{
+  "launcher": {
+    "version": "1.0.0",
+    "tag": "launcher-v1.0.0",
+    "file": "Work-Tools.exe",
+    "url": "https://github.com/dran12767-hue/labswisenet/releases/download/launcher-v1.0.0/Work-Tools.exe",
+    "size": 102400,
+    "sha256": "59b602232566829d9af73eb3c74a289df959000b9744afb5e3f1a14d753c5d13"
+  },
+  "programs": [
+    {
+      "id": "qr-poster",
+      "name": "QR 포스터 만들기",
+      "web": true,
+      "desc": "QR 이미지를 끌어다 놓고 문구만 입력하면 안내 포스터를 PNG로 만들어 줘요.",
+      "version": "1.1.0",
+      "tag": "qr-poster-v1.1.0",
+      "file": "QR-Poster-Maker.exe",
+      "exe": "QR포스터만들기.exe",
+      "seed": [
+        {
+          "at": "programs",
+          "path": "QRPosterMaker/shortcuts-created",
+          "text": "launcher"
+        }
+      ],
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/qr-poster-v1.1.0/QR-Poster-Maker.exe",
+      "size": 4244480,
+      "sha256": "e547424796d55582b64bebe5ea64116b86b3ba776dbf4a5656b5387f978672fa"
+    },
+    {
+      "id": "qr-card",
+      "name": "QR 명함 만들기",
+      "web": false,
+      "desc": "QR과 이미지를 끌어다 놓고 글자를 고쳐 명함 앞·뒷면 시안 이미지와 인쇄용 AI·PDF 파일을 만들어 줘요.",
+      "version": "1.2.0",
+      "tag": "qr-card-v1.2.0",
+      "file": "QR-Card-Maker.exe",
+      "exe": "QR명함만들기.exe",
+      "args": "--no-install",
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/qr-card-v1.2.0/QR-Card-Maker.exe",
+      "size": 90112,
+      "sha256": "44fa10bc0bbf6f1c9ba34feb8ebb1e486f24d73f72bb2064ad0201219340b771"
+    },
+    {
+      "id": "daily-automation",
+      "name": "굿밸런스 데일리 자동화",
+      "web": false,
+      "desc": "추적이력, 현금영수증을 자동으로 발급해줘요.",
+      "version": "1.3.0",
+      "tag": "daily-automation-v1.3.0",
+      "file": "GoodBalance-Daily.zip",
+      "exe": "굿밸런스 데일리 자동화.exe",
+      "data": [
+        "데이터"
+      ],
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/daily-automation-v1.3.0/GoodBalance-Daily.zip",
+      "size": 148811,
+      "sha256": "9bc98ede28def43ca489418bbd916cc705ccaf0f6009ab2f3e25c6c2b02e33ff"
+    },
+    {
+      "id": "kakao-bulk-sender",
+      "name": "카톡 단체발송",
+      "web": false,
+      "desc": "엑셀·CSV 명단의 거래처에게 카카오톡으로 사진과 문구를 한 명씩 보내줘요.",
+      "version": "1.0.0",
+      "tag": "kakao-bulk-sender-v1.0.0",
+      "file": "Kakao-Bulk-Sender.zip",
+      "exe": "카톡 단체발송.exe",
+      "data": [
+        "settings.json",
+        "발송기록.csv"
+      ],
+      "seed": [
+        {
+          "at": "app",
+          "path": ".shortcuts",
+          "text": ""
+        }
+      ],
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/kakao-bulk-sender-v1.0.0/Kakao-Bulk-Sender.zip",
+      "size": 35458633,
+      "sha256": "ea54773043e25e81e99f6839e026001a5f20cb9490d4866bfe1b47813d71bd5b"
+    },
+    {
+      "id": "product-helper",
+      "name": "제품 정리 도우미",
+      "web": false,
+      "desc": "케어톡 어드민 제품을 불러와 검색·선택하고, 엑셀·리플렛·브로셔·카탈로그로 내보내 줘요.",
+      "version": "1.1.1",
+      "tag": "product-helper-v1.0.0",
+      "file": "Product-Helper.zip",
+      "exe": "제품정리도우미.exe",
+      "data": [
+        "config.ini",
+        "data"
+      ],
+      "seed": [
+        {
+          "at": "app",
+          "path": "data/shortcut.json",
+          "text": "{\"exe\": {exe}}"
+        }
+      ],
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/product-helper-v1.0.0/Product-Helper.zip",
+      "size": 30720111,
+      "sha256": "5298ca01473b7b3450afe2eb949e45411a6cf04ee400a53903c69e0f05f08985"
+    },
+    {
+      "id": "image-upscaler",
+      "name": "이미지 업스케일러",
+      "web": false,
+      "desc": "이미지를 끌어다 놓으면 AI로 선명하게 키워 줘요. 크기를 고르고 원본과 비교한 뒤 저장해요.",
+      "version": "1.0.0",
+      "tag": "image-upscaler-v1.0.0",
+      "file": "Image-Upscaler.exe",
+      "exe": "Image-Upscaler.exe",
+      "args": "--no-install",
+      "url": "https://github.com/dran12767-hue/labswisenet/releases/download/image-upscaler-v1.0.0/Image-Upscaler.exe",
+      "size": 94398321,
+      "sha256": "956877f6ae486b90b0d83d1471e82700f7aac6d6f3c8ff3a1cc42506186ce670"
+    }
+  ]
+}
