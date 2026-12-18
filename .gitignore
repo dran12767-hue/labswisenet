@@ -11,3 +11,5 @@ product-helper/**/data/
 product-helper/**/내보내기/
 product-helper/**/*.xlsx
 제품정리_팀설정.json
+# 이미지 업스케일러: AI 엔진은 빌드할 때 공식 릴리스에서 받아요
+image-upscaler/source/engine/
