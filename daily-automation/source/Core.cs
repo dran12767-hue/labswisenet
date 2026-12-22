@@ -34,6 +34,27 @@ namespace GoodBalanceDaily
         public static string ProductsFile { get { return Path.Combine(DataDir, "제품목록.csv"); } }
         public static string SettingsFile { get { return Path.Combine(DataDir, "설정.ini"); } }
         public static string LogFile { get { return Path.Combine(DataDir, "작업기록.txt"); } }
+        public static string CashRowLogFile { get { return Path.Combine(DataDir, "현금영수증_변환기록.txt"); } }
+    }
+
+    // 현금영수증으로 이미 만든 판매 행 기록 (순현금 파일과 전체 판매현황에 같은 행이 있어도 한 번만 발급)
+    static class CashRowLog
+    {
+        public static HashSet<string> Load()
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            if (!File.Exists(AppPaths.CashRowLogFile)) return set;
+            foreach (var l in File.ReadAllLines(AppPaths.CashRowLogFile, Encoding.UTF8))
+                if (l.Trim().Length > 0) set.Add(l);
+            return set;
+        }
+
+        public static void Add(IEnumerable<string> keys)
+        {
+            var cutoff = DateTime.Today.AddDays(-120).ToString("yyyyMMdd");
+            var keep = Load().Where(k => string.CompareOrdinal(k.Length >= 8 ? k.Substring(0, 8) : "", cutoff) >= 0);
+            File.WriteAllLines(AppPaths.CashRowLogFile, keep.Concat(keys).Distinct().ToArray(), new UTF8Encoding(true));
+        }
     }
 
     static class Logger
@@ -760,6 +781,7 @@ namespace GoodBalanceDaily
         readonly Func<string, long, CustomerInfo> askCustomer;
 
         static readonly Regex Bundle = new Regex(@"(\d+)\s*EA\s*$", RegexOptions.IgnoreCase);
+        static readonly Regex AllSalesTitle = new Regex(@"^\s*회사명\s*:[^/]*/\s*\d{4}/\d{1,2}/\d{1,2}\s*~");
 
         public Converter(Settings settings, List<Product> products, CustomerStore customers, Func<string, long, CustomerInfo> askCustomer)
         {
@@ -799,7 +821,9 @@ namespace GoodBalanceDaily
                 try { f = Ecount.Parse(path); }
                 catch (Exception ex) { result.Warnings.Add(name + ": 읽지 못함 - " + ex.Message); continue; }
 
-                if (settings.CashKeyword.Trim().Length > 0 && f.Title.Contains(settings.CashKeyword.Trim()))
+                // 품목 조건 없이 받은 전체 판매현황("회사명 : ... / 2026/12/18 ~ ...")도 현금영수증으로 만들어요 (사용자 결정 2026-12-22)
+                bool allSales = AllSalesTitle.IsMatch(f.Title);
+                if (allSales || (settings.CashKeyword.Trim().Length > 0 && f.Title.Contains(settings.CashKeyword.Trim())))
                 {
                     if (!f.HasTotal) { result.Warnings.Add(name + ": 현금영수증 파일인데 '합계' 열이 없습니다."); continue; }
                     cashFiles.Add(f);
@@ -869,9 +893,28 @@ namespace GoodBalanceDaily
             var cashLines = new List<CashLine>();
             var cashIndex = new Dictionary<string, CashLine>();
             // 같은 날·같은 거래처·같은 주문자(적요)끼리만 합쳐요. 적립금·쿠폰 할인도 그 주문자 금액에서 빠져요.
+            // 같은 판매 행(날짜·전표·거래처·품목·수량·합계·적요)은 다른 파일이나 지난 변환에 있었으면 빼요
+            var doneRows = CashRowLog.Load();
+            var newRowKeys = new List<string>();
+            int skippedRows = 0;
             foreach (var f in cashFiles)
             {
+                var nth = new Dictionary<string, int>();
+                var fileKeys = new List<string>();
+                var rows = new List<SaleRow>();
                 foreach (var r in f.Rows)
+                {
+                    if (r.Total == 0) { rows.Add(r); continue; }
+                    string baseKey = string.Join("|", r.Date.ToString("yyyyMMdd"), r.SlipNo, r.Customer, r.Item, r.Qty.ToString(CultureInfo.InvariantCulture), r.Total.ToString(CultureInfo.InvariantCulture), r.Memo);
+                    int n; nth.TryGetValue(baseKey, out n); nth[baseKey] = ++n;
+                    string rowKey = baseKey + "#" + n;
+                    if (doneRows.Contains(rowKey)) { skippedRows++; continue; }
+                    fileKeys.Add(rowKey);
+                    rows.Add(r);
+                }
+                foreach (var k in fileKeys) doneRows.Add(k);
+                newRowKeys.AddRange(fileKeys);
+                foreach (var r in rows)
                 {
                     string person = Ecount.Person(r.Memo);
                     if (person.Length == 0)
@@ -950,6 +993,9 @@ namespace GoodBalanceDaily
             {
                 result.Lines.Add("현금영수증: 발급할 건이 없습니다.");
             }
+            if (skippedRows > 0)
+                result.Lines.Add("현금영수증: 다른 파일이나 지난 변환에서 이미 만든 판매 줄 " + skippedRows + "개는 두 번 넣지 않았어요.");
+            if (newRowKeys.Count > 0) CashRowLog.Add(newRowKeys);
             return result;
         }
 
